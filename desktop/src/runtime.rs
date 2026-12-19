@@ -120,6 +120,79 @@ fn upsert_env(pairs: &mut Vec<(String, String)>, key: &str, value: &str) {
     }
 }
 
+/// Result of allocating the front-facing Rust proxy port and internal Python backend port.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PortAllocation {
+    pub front_port: u16,
+    pub backend_port: u16,
+    pub attach_existing: bool,
+}
+
+fn pick_free_port(preferred: u16, avoid: Option<u16>) -> u16 {
+    if Some(preferred) != avoid && TcpListener::bind((HOST, preferred)).is_ok() {
+        return preferred;
+    }
+    for _ in 0..8 {
+        if let Ok(listener) = TcpListener::bind((HOST, 0)) {
+            if let Ok(addr) = listener.local_addr() {
+                if Some(addr.port()) != avoid {
+                    return addr.port();
+                }
+            }
+        }
+    }
+    preferred
+}
+
+/// Allocates a clean `(front_port, backend_port)` pair for the Rust proxy + Python backend.
+pub fn allocate_port_pair(preferred_front: u16) -> PortAllocation {
+    if TcpListener::bind((HOST, preferred_front)).is_ok() {
+        let backend_port = pick_free_port(preferred_front.saturating_add(1), Some(preferred_front));
+        return PortAllocation {
+            front_port: preferred_front,
+            backend_port,
+            attach_existing: false,
+        };
+    }
+    if probe_gamechronicle_status(preferred_front, Duration::from_millis(450)).is_some() {
+        let front_port = pick_free_port(preferred_front.saturating_add(1), Some(preferred_front));
+        return PortAllocation {
+            front_port,
+            backend_port: preferred_front,
+            attach_existing: true,
+        };
+    }
+    let front_port = pick_free_port(preferred_front.saturating_add(1), None);
+    let backend_port = pick_free_port(front_port.saturating_add(1), Some(front_port));
+    PortAllocation {
+        front_port,
+        backend_port,
+        attach_existing: false,
+    }
+}
+
+/// Generates a per-session secret token used to authenticate `/__gc_desktop/*` requests.
+pub fn generate_desktop_token() -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let pid = std::process::id();
+    let s1 = RandomState::new();
+    let mut h1 = s1.build_hasher();
+    h1.write_u128(now);
+    h1.write_u32(pid);
+    let s2 = RandomState::new();
+    let mut h2 = s2.build_hasher();
+    h2.write_u64(h1.finish());
+    h2.write_u32(pid ^ 0xA5A5_5A5A);
+    format!("{:016x}{:016x}", h1.finish(), h2.finish())
+}
+
 /// Result of checking which port the backend should bind or attach to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PortPlan {

@@ -1,6 +1,9 @@
 pub mod backend;
 pub mod job_object;
+pub mod perf_patch;
+pub mod proxy;
 pub mod runtime;
+pub mod settings;
 pub mod tray;
 pub mod window;
 
@@ -15,18 +18,37 @@ use tauri::{AppHandle, Manager, RunEvent};
 
 use crate::backend::{data_dir, spawn_restart_watcher, BackendManager};
 use crate::job_object::open_directory;
-use crate::runtime::resolve_app_root;
+use crate::proxy::{spawn_proxy_server, ProxyConfig};
+use crate::runtime::{generate_desktop_token, resolve_app_root};
+use crate::settings::{load_settings, DesktopSettings};
 use crate::tray::{refresh_pause_label, setup_tray};
 use crate::window::{
-    navigate_main_to_backend, show_or_create_main, show_splash_error, update_splash_status,
+    handle_close_choice, navigate_main_to_front, show_or_create_main, show_splash_error,
 };
 
 pub struct AppState {
     pub backend: Arc<BackendManager>,
+    pub settings: Mutex<DesktopSettings>,
     pub exiting: AtomicBool,
+    pub allow_next_close: AtomicBool,
     pub starting: AtomicBool,
     pub watcher_started: AtomicBool,
     pub pause_menu_item: Mutex<Option<MenuItem<tauri::Wry>>>,
+    pub close_action_menu_item: Mutex<Option<MenuItem<tauri::Wry>>>,
+    pub tray_mode_menu_item: Mutex<Option<MenuItem<tauri::Wry>>>,
+}
+
+pub fn quit_application(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    if state.exiting.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let app_handle = app.clone();
+    let backend = state.backend.clone();
+    std::thread::spawn(move || {
+        backend.shutdown();
+        app_handle.exit(0);
+    });
 }
 
 #[tauri::command]
@@ -39,10 +61,10 @@ fn open_data_dir(app: AppHandle) {
 
 #[tauri::command]
 fn retry_startup(app: AppHandle) {
-    launch_backend_async(app);
+    launch_backend_async(app, true);
 }
 
-fn launch_backend_async(app: AppHandle) {
+fn launch_backend_async(app: AppHandle, navigate_on_ready: bool) {
     let state = app.state::<AppState>();
     if state
         .starting
@@ -54,11 +76,6 @@ fn launch_backend_async(app: AppHandle) {
 
     let backend = state.backend.clone();
     std::thread::spawn(move || {
-        let status_handle = app.clone();
-        let _ = app.run_on_main_thread(move || {
-            update_splash_status(&status_handle, "正在启动本地服务与游戏追踪引擎...");
-        });
-
         let res = backend.start_and_wait(Duration::from_secs(35));
         app.state::<AppState>()
             .starting
@@ -67,10 +84,12 @@ fn launch_backend_async(app: AppHandle) {
         match res {
             Ok(()) => {
                 refresh_pause_label(&app);
-                let nav_handle = app.clone();
-                let _ = app.run_on_main_thread(move || {
-                    navigate_main_to_backend(&nav_handle, "/");
-                });
+                if navigate_on_ready {
+                    let nav_handle = app.clone();
+                    let _ = app.run_on_main_thread(move || {
+                        navigate_main_to_front(&nav_handle, "/");
+                    });
+                }
 
                 let state = app.state::<AppState>();
                 if state
@@ -83,7 +102,7 @@ fn launch_backend_async(app: AppHandle) {
                         refresh_pause_label(&watch_app);
                         let h = watch_app.clone();
                         let _ = watch_app.run_on_main_thread(move || {
-                            navigate_main_to_backend(&h, "/");
+                            navigate_main_to_front(&h, "/");
                         });
                     });
                 }
@@ -111,30 +130,65 @@ fn determine_app_root() -> PathBuf {
 
 pub fn run() {
     let app_root = determine_app_root();
-    let backend = Arc::new(BackendManager::new(app_root));
+    let initial_settings = load_settings(&app_root);
+    let backend = Arc::new(BackendManager::new(app_root.clone()));
+    let desktop_token = generate_desktop_token();
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             show_or_create_main(app, None);
         }))
         .manage(AppState {
-            backend,
+            backend: backend.clone(),
+            settings: Mutex::new(initial_settings),
             exiting: AtomicBool::new(false),
+            allow_next_close: AtomicBool::new(false),
             starting: AtomicBool::new(false),
             watcher_started: AtomicBool::new(false),
             pause_menu_item: Mutex::new(None),
+            close_action_menu_item: Mutex::new(None),
+            tray_mode_menu_item: Mutex::new(None),
         })
         .invoke_handler(tauri::generate_handler![open_data_dir, retry_startup])
-        .setup(|app| {
+        .setup(move |app| {
             let handle = app.handle();
-            setup_tray(handle)?;
-            show_or_create_main(handle, None);
-            if app.state::<AppState>().backend.is_ready() {
+
+            // 1. Start the Rust static asset server + reverse proxy (<5ms) so WebView2 can
+            //    parse HTML/CSS/JS IN PARALLEL while Python boots in the background!
+            let choice_handle = handle.clone();
+            let proxy_cfg = Arc::new(ProxyConfig {
+                app_root: backend.app_root.clone(),
+                front_port: backend.front_port,
+                backend_port: backend.backend_port,
+                desktop_token,
+                backend_ready: backend.ready_flag.clone(),
+                backend_failed: backend.failed_flag.clone(),
+                on_close_choice: Arc::new(move |action, remember| {
+                    let h = choice_handle.clone();
+                    let _ = choice_handle.run_on_main_thread(move || {
+                        handle_close_choice(&h, &action, remember);
+                    });
+                }),
+            });
+            if let Err(err_msg) = spawn_proxy_server(proxy_cfg) {
+                backend.failed_flag.store(true, Ordering::Release);
+                setup_tray(handle)?;
+                show_or_create_main(handle, None);
+                show_splash_error(handle, "本地网关端口初始化失败", &err_msg);
+                return Ok(());
+            }
+
+            // 2. Kick off Python backend startup immediately in background
+            if backend.is_ready() {
                 let h = handle.clone();
                 std::thread::spawn(move || refresh_pause_label(&h));
             } else {
-                launch_backend_async(handle.clone());
+                launch_backend_async(handle.clone(), false);
             }
+
+            // 3. Setup tray & open main WebView window directly to http://127.0.0.1:<front_port>/
+            setup_tray(handle)?;
+            show_or_create_main(handle, None);
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -144,7 +198,6 @@ pub fn run() {
         RunEvent::ExitRequested { api, .. } => {
             let state = app_handle.state::<AppState>();
             if !state.exiting.load(Ordering::Acquire) {
-                // Keep running in system tray with 0 WebView2 windows (0 MB VRAM!)
                 api.prevent_exit();
             }
         }

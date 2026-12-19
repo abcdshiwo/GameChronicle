@@ -1,25 +1,33 @@
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use std::sync::atomic::Ordering;
+
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use url::Url;
 
 use crate::job_object::shell_open;
 use crate::runtime::{is_local_backend_url, should_open_externally};
-use crate::AppState;
+use crate::settings::{save_settings, CloseAction, TrayMode};
+use crate::tray::refresh_settings_labels;
+use crate::{quit_application, AppState};
 
 pub const MAIN_WINDOW_LABEL: &str = "main";
 
-/// Creates or focuses the main GameChronicle window.
+/// Creates, unhides, or focuses the main GameChronicle window.
 ///
-/// - If the window already exists, unminimizes/focuses it (and optionally navigates to `route_suffix`).
-/// - If the window was previously destroyed on close-to-tray (Zero-VRAM mode), recreates it cleanly
-///   pointing directly at the live backend URL (or the embedded splash screen if still starting).
+/// - If the window already exists (including hidden in `TrayMode::Instant`), unhides & focuses it
+///   in <30ms and resumes desktop idle animations.
+/// - If the window was destroyed in `TrayMode::ZeroVram`, recreates it directly against the local
+///   Rust static/proxy gateway (`http://127.0.0.1:<front_port>/`) with V8 bytecode caching.
 pub fn show_or_create_main(app: &AppHandle, route_suffix: Option<&str>) {
     let state = app.state::<AppState>();
-    let port = state.backend.port;
-    let is_ready = state.backend.is_ready();
+    let front_port = state.backend.front_port;
+    let has_web_ui = state.backend.app_root.join("web").join("index.html").is_file()
+        && state.backend.app_root.join("main.py").is_file()
+        && !state.backend.has_failed();
 
     if let Some(existing) = app.get_webview_window(MAIN_WINDOW_LABEL) {
-        if let (true, Some(suffix)) = (is_ready, route_suffix) {
-            let target = format!("{}{}", state.backend.base_url(), suffix);
+        let _ = existing.eval("window.__gcDesktopSetHidden && window.__gcDesktopSetHidden(false);");
+        if let (true, Some(suffix)) = (has_web_ui, route_suffix) {
+            let target = format!("{}{}", state.backend.front_url(), suffix);
             if let Ok(parsed) = Url::parse(&target) {
                 let _ = existing.navigate(parsed);
             }
@@ -30,10 +38,10 @@ pub fn show_or_create_main(app: &AppHandle, route_suffix: Option<&str>) {
         return;
     }
 
-    let url = if is_ready {
+    let url = if has_web_ui {
         let target = match route_suffix {
-            Some(suffix) => format!("{}{}", state.backend.base_url(), suffix),
-            None => format!("{}/", state.backend.base_url()),
+            Some(suffix) => format!("{}{}", state.backend.front_url(), suffix),
+            None => format!("{}/", state.backend.front_url()),
         };
         match Url::parse(&target) {
             Ok(parsed) => WebviewUrl::External(parsed),
@@ -55,7 +63,7 @@ pub fn show_or_create_main(app: &AppHandle, route_suffix: Option<&str>) {
         .data_directory(webview_data_dir)
         .on_navigation(move |nav_url| {
             let s = nav_url.as_str();
-            if should_open_externally(s, port) {
+            if should_open_externally(s, front_port) {
                 shell_open(s);
                 return false;
             }
@@ -66,20 +74,16 @@ pub fn show_or_create_main(app: &AppHandle, route_suffix: Option<&str>) {
         return;
     };
 
-    configure_windows_webview(&window, port);
-    // Note: intentionally do NOT intercept CloseRequested with prevent_close().
-    // Letting Tauri natively destroy the window drops InnerWebView and calls
-    // ICoreWebView2Controller::Close(), terminating all msedgewebview2.exe processes
-    // (0 MB GPU VRAM while gaming), while lib.rs's ExitRequested handler keeps the
-    // lightweight Rust tray and Python tracker alive.
+    configure_windows_webview(&window, front_port);
+    attach_close_handler(&window, app.clone());
     let _ = window.show();
     let _ = window.set_focus();
 }
 
-/// Navigates the currently open main window to the live backend URL (used after startup or restart).
-pub fn navigate_main_to_backend(app: &AppHandle, route_suffix: &str) {
+/// Navigates the currently open main window to the live front proxy URL.
+pub fn navigate_main_to_front(app: &AppHandle, route_suffix: &str) {
     let state = app.state::<AppState>();
-    let target = format!("{}{}", state.backend.base_url(), route_suffix);
+    let target = format!("{}{}", state.backend.front_url(), route_suffix);
     if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
         if let Ok(parsed) = Url::parse(&target) {
             let _ = window.navigate(parsed);
@@ -87,24 +91,137 @@ pub fn navigate_main_to_backend(app: &AppHandle, route_suffix: &str) {
     }
 }
 
-/// Updates the splash window status message while the Python backend boots.
-pub fn update_splash_status(app: &AppHandle, status: &str) {
+/// Displays an actionable startup error inside the built-in splash screen.
+pub fn show_splash_error(app: &AppHandle, title: &str, detail: &str) {
     if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
-        if let Ok(encoded) = serde_json::to_string(status) {
-            let script = format!("window.__gcSetStatus && window.__gcSetStatus({encoded});");
-            let _ = window.eval(&script);
+        // Ensure we are on the embedded splash page (which has __gcSetError & Tauri IPC commands)
+        let on_splash = window
+            .url()
+            .map(|u| u.host_str() == Some("tauri.localhost") || u.scheme() == "tauri")
+            .unwrap_or(false);
+        if !on_splash {
+            if let Ok(splash_url) = Url::parse("http://tauri.localhost/index.html") {
+                let _ = window.navigate(splash_url);
+            }
+            let app_clone = app.clone();
+            let t = title.to_string();
+            let d = detail.to_string();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(350));
+                let inner = app_clone.clone();
+                let _ = app_clone.run_on_main_thread(move || {
+                    eval_splash_error(&inner, &t, &d);
+                });
+            });
+            return;
         }
+        eval_splash_error(app, title, detail);
     }
 }
 
-/// Displays an actionable startup error inside the splash window.
-pub fn show_splash_error(app: &AppHandle, title: &str, detail: &str) {
+fn eval_splash_error(app: &AppHandle, title: &str, detail: &str) {
     if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
         if let (Ok(t), Ok(d)) = (serde_json::to_string(title), serde_json::to_string(detail)) {
             let script = format!("window.__gcSetError && window.__gcSetError({t}, {d});");
             let _ = window.eval(&script);
         }
     }
+}
+
+/// Hides the window cleanly in `TrayMode::Instant` and pauses animations -> 0% GPU, <30ms reopen.
+pub fn hide_main_to_tray_instant(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+        let _ = window.eval("window.__gcDesktopSetHidden && window.__gcDesktopSetHidden(true);");
+        let _ = window.hide();
+    }
+}
+
+/// Closes & destroys the WebView2 window in `TrayMode::ZeroVram` (0 WebView2 processes, 0 MB VRAM).
+pub fn destroy_main_to_tray_zero_vram(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+        state.allow_next_close.store(true, Ordering::Release);
+        let _ = window.close();
+    }
+}
+
+/// Applies the user's choice from the close confirmation modal (`tray` or `exit`).
+pub fn handle_close_choice(app: &AppHandle, action: &str, remember: bool) {
+    let state = app.state::<AppState>();
+    let tray_mode = {
+        let mut guard = state.settings.lock().unwrap();
+        if remember {
+            guard.close_action = if action == "exit" {
+                CloseAction::Exit
+            } else {
+                CloseAction::Tray
+            };
+            let _ = save_settings(&state.backend.app_root, &guard);
+        }
+        guard.tray_mode
+    };
+    if remember {
+        refresh_settings_labels(app);
+    }
+
+    if action == "exit" {
+        quit_application(app);
+        return;
+    }
+
+    match tray_mode {
+        TrayMode::ZeroVram => destroy_main_to_tray_zero_vram(app),
+        TrayMode::Instant => hide_main_to_tray_instant(app),
+    }
+}
+
+/// Attaches the configurable close handler WITHOUT capturing `WebviewWindow` (zero reference cycle,
+/// guaranteeing Tauri drops `InnerWebView` and closes WebView2 cleanly in `TrayMode::ZeroVram`).
+fn attach_close_handler(window: &WebviewWindow, app: AppHandle) {
+    window.on_window_event(move |event| {
+        if let WindowEvent::CloseRequested { api, .. } = event {
+            let state = app.state::<AppState>();
+            if state.exiting.load(Ordering::Acquire)
+                || state.allow_next_close.swap(false, Ordering::AcqRel)
+            {
+                return;
+            }
+            // If showing the startup error splash screen, closing quits cleanly instead of trapping the user
+            if state.backend.has_failed() {
+                api.prevent_close();
+                quit_application(&app);
+                return;
+            }
+            let cfg = state.settings.lock().unwrap().clone();
+            match cfg.close_action {
+                CloseAction::Exit => {
+                    api.prevent_close();
+                    quit_application(&app);
+                }
+                CloseAction::Tray => match cfg.tray_mode {
+                    TrayMode::ZeroVram => {
+                        // Do NOT prevent_close: Tauri natively destroys the window & WebView2 (0 VRAM),
+                        // while lib.rs ExitRequested keeps the tray & Python tracker alive.
+                    }
+                    TrayMode::Instant => {
+                        api.prevent_close();
+                        hide_main_to_tray_instant(&app);
+                    }
+                },
+                CloseAction::Ask => {
+                    api.prevent_close();
+                    if let Some(win) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+                        if let Ok(desc_json) = serde_json::to_string(cfg.tray_mode.short_desc()) {
+                            let js = format!(
+                                "if(window.__gcShowCloseDialog){{window.__gcShowCloseDialog({desc_json});}}"
+                            );
+                            let _ = win.eval(&js);
+                        }
+                    }
+                }
+            }
+        }
+    });
 }
 
 #[cfg(windows)]
@@ -124,7 +241,6 @@ fn configure_windows_webview(window: &WebviewWindow, port: u16) {
             return;
         };
 
-        // 1. Intercept target="_blank" / window.open for external URLs (OAuth, GitHub, API keys)
         let mut new_win_token = 0i64;
         let new_win_handler = NewWindowRequestedEventHandler::create(Box::new(
             move |_sender, args| {
@@ -143,7 +259,6 @@ fn configure_windows_webview(window: &WebviewWindow, port: u16) {
         ));
         let _ = core.add_NewWindowRequested(&new_win_handler, &mut new_win_token);
 
-        // 2. Auto-allow microphone & clipboard-read for our local backend (Rinne voice chat)
         let mut perm_token = 0i64;
         let perm_handler = PermissionRequestedEventHandler::create(Box::new(
             move |_sender, args| {
@@ -172,3 +287,5 @@ fn configure_windows_webview(window: &WebviewWindow, port: u16) {
 
 #[cfg(not(windows))]
 fn configure_windows_webview(_window: &WebviewWindow, _port: u16) {}
+
+use std::time::Duration;

@@ -60,19 +60,25 @@ jobs:
         id: meta
         shell: pwsh
         run: |
-          $zip = Get-ChildItem desktop/dist/GameChronicle-v*-win64-portable.zip | Select-Object -First 1
+          $zip = Get-ChildItem desktop/dist/GameChronicle-v*-win64-portable.zip | Sort-Object LastWriteTime -Descending | Select-Object -First 1
           if (-not $zip) { throw "Portable ZIP not found" }
           $ver = "1.0.0"
           $m = Select-String -Path app/version.py -Pattern 'APP_VERSION\s*=\s*"([^"]+)"' | Select-Object -First 1
           if ($m) { $ver = $m.Matches[0].Groups[1].Value }
+          $dver = "1.0.0"
+          $dm = Select-String -Path desktop/Cargo.toml -Pattern '^\s*version\s*=\s*"([^"]+)"' | Select-Object -First 1
+          if ($dm) { $dver = $dm.Matches[0].Groups[1].Value }
+          $tag = "v$ver-desktop.$dver"
           "zip_path=$($zip.FullName)" >> $env:GITHUB_OUTPUT
           "zip_name=$($zip.Name)" >> $env:GITHUB_OUTPUT
           "app_version=$ver" >> $env:GITHUB_OUTPUT
+          "desktop_version=$dver" >> $env:GITHUB_OUTPUT
+          "release_tag=$tag" >> $env:GITHUB_OUTPUT
 
       - name: Upload portable ZIP artifact
         uses: actions/upload-artifact@v4
         with:
-          name: GameChronicle-v${{ steps.meta.outputs.app_version }}-win64-portable
+          name: GameChronicle-${{ steps.meta.outputs.release_tag }}-win64-portable
           path: ${{ steps.meta.outputs.zip_path }}
           retention-days: 30
 
@@ -82,26 +88,31 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $tag = "v${{ steps.meta.outputs.app_version }}-desktop"
+          $tag = "${{ steps.meta.outputs.release_tag }}"
           $zip = "${{ steps.meta.outputs.zip_path }}"
-          $title = "GameChronicle v${{ steps.meta.outputs.app_version }} Portable Desktop EXE"
+          $sha = (git rev-parse HEAD).Trim()
+          $shortSha = (git rev-parse --short HEAD).Trim()
+          $title = "GameChronicle v${{ steps.meta.outputs.app_version }} · Desktop v${{ steps.meta.outputs.desktop_version }} (Portable EXE)"
           $notes = @"
-          ### GameChronicle 便携桌面版 (Tauri v2 + Rust 原生加速内核 + 内置独立 Python 3.12 运行时)
+          ### GameChronicle 便携桌面版 ``$tag`` (commit ``$shortSha``)
 
+          - **版本构成**：上游本体 **v${{ steps.meta.outputs.app_version }}**（[ZeldaBreath/GameChronicle](https://github.com/ZeldaBreath/GameChronicle)，0 修改零冲突跟进）+ 桌面加速壳 **v${{ steps.meta.outputs.desktop_version }}**（Tauri v2 + Rust 原生热路径内核）。
           - **零环境安装 + `.pyc` 预编译**：内置独立可移植 Python 3.12 与全部运行依赖（含 ffmpeg），已预编译 `.pyc` 字节码，解压后直接双击 ``GameChronicle.exe`` 即可使用。
-          - **Rust 原生接管低频热路径（零上游改动）**：
-            - **首屏秒开快照缓存**：冷启动期间 Rust <1ms 直出上次总览/游戏库/历程/热力图快照，后台 Python 就绪后自动静默同步，打开即见完整游戏库；
+          - **Rust 原生接管低频热路径**：
+            - **首屏秒开快照缓存**：冷启动期间 Rust <1ms 直出上次总览/游戏库/历程/热力图快照，后台 Python 就绪后静默刷新；
             - **Rust 原生静态/媒体网关**：`/`、`/static/*`（2.5 MB JS/CSS）与 `/media/*` 多线程直出并启用 `ETag` + `immutable` 缓存（解锁 WebView2 V8 字节码磁盘缓存）；
             - **Rust 原生 Win11 文件/文件夹选择框**：接管浏览文件夹/录像/ROFL/程序选择框，彻底消灭每次点击冷启子 `python.exe` 的 300–600ms 卡顿（<10ms 瞬弹）；
             - **Rust 原生窗口枚举与反作弊安全预览**：`/api/windows` 与 `/api/windows/{hwnd}/preview` 纯 Rust Win32 实现，不占 Python GIL 且严格保持反作弊安全被动截屏。
           - **零画质损失 GPU 优化**：解耦全屏粒子画布与 12+ 块毛玻璃 `backdrop-filter` 层叠，保留 100% 真实毛玻璃与粒子观感；粒子封顶 30 FPS 且窗口失焦自动停帧，解决 4K 144Hz 屏幕开窗 GPU 飙升。
           - **可自定义关闭与双托盘模式**：关闭窗口弹窗可选「缩小到托盘」或「直接退出」（支持记住选择，托盘菜单随时修改）；支持「零显存模式（销毁 WebView2，0 显存）」与「极速瞬开模式（隐藏窗口，<30ms 秒开且 0% GPU）」一键切换。
-          - **持续同步上游**：基于 [ZeldaBreath/GameChronicle](https://github.com/ZeldaBreath/GameChronicle) 零侵入封装。
           "@
+          # Always point the release tag to the exact built commit SHA so GitHub Release never shows stale commits
+          git tag -f $tag $sha
+          git push origin "refs/tags/$tag" --force
           gh release view $tag 2>$null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag $zip --clobber
-            gh release edit $tag --title $title --notes $notes
+            gh release edit $tag --title $title --notes $notes --latest
           } else {
-            gh release create $tag $zip --title $title --notes $notes
+            gh release create $tag $zip --target $sha --title $title --notes $notes --latest
           }

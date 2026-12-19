@@ -67,7 +67,7 @@ if (-not $OutDir) {
     $OutDir = Join-Path $DesktopDir "dist"
 }
 
-# Read upstream APP_VERSION dynamically from app/version.py
+# Read upstream APP_VERSION dynamically from app/version.py and desktop version from desktop/Cargo.toml
 $VersionFile = Join-Path $RepoRoot "app\version.py"
 $AppVersion = "1.0.0"
 if (Test-Path $VersionFile) {
@@ -76,9 +76,18 @@ if (Test-Path $VersionFile) {
         $AppVersion = $verMatch.Matches[0].Groups[1].Value
     }
 }
+$CargoToml = Join-Path $DesktopDir "Cargo.toml"
+$DesktopVersion = "1.0.0"
+if (Test-Path $CargoToml) {
+    $dMatch = Select-String -Path $CargoToml -Pattern '^\s*version\s*=\s*"([^"]+)"' | Select-Object -First 1
+    if ($dMatch) {
+        $DesktopVersion = $dMatch.Matches[0].Groups[1].Value
+    }
+}
+$FullVersionTag = "v$AppVersion-desktop.$DesktopVersion"
 
 Write-Host "============================================================" -ForegroundColor Cyan
-Write-Host "  GameChronicle Portable Builder (v$AppVersion)" -ForegroundColor Cyan
+Write-Host "  GameChronicle Portable Builder ($FullVersionTag)" -ForegroundColor Cyan
 Write-Host "  Repo: $RepoRoot" -ForegroundColor DarkGray
 Write-Host "============================================================" -ForegroundColor Cyan
 
@@ -240,7 +249,7 @@ print("SMOKE_IMPORTS_OK", sys.version.split()[0], "ffmpeg=" + ff.name)
 
 # Step 6: Publish to OutDir and package portable ZIP
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
-$ZipPath = Join-Path $OutDir "GameChronicle-v$AppVersion-win64-portable.zip"
+$ZipPath = Join-Path $OutDir "GameChronicle-$FullVersionTag-win64-portable.zip"
 if (-not $NoZip) {
     Write-Host "`n[6/6] Creating portable ZIP archive: $ZipPath" -ForegroundColor Yellow
     if (Test-Path $ZipPath) {

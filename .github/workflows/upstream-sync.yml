@@ -1,0 +1,63 @@
+name: Sync Upstream GameChronicle
+
+on:
+  schedule:
+    # Daily at 04:00 UTC (12:00 Asia/Shanghai)
+    - cron: '0 4 * * *'
+  workflow_dispatch:
+    inputs:
+      build_after_sync:
+        description: 'Build Windows portable EXE after sync even if no new commits'
+        required: false
+        default: false
+        type: boolean
+      publish_release:
+        description: 'Publish/update GitHub Release with portable EXE ZIP'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    outputs:
+      synced: ${{ steps.merge.outputs.synced }}
+      commit_count: ${{ steps.merge.outputs.commit_count }}
+    steps:
+      - name: Checkout fork
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Fetch and merge upstream
+        id: merge
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream https://github.com/ZeldaBreath/GameChronicle.git || git remote set-url upstream https://github.com/ZeldaBreath/GameChronicle.git
+          git fetch upstream main --tags
+
+          COUNT=$(git rev-list --count HEAD..upstream/main)
+          echo "commit_count=$COUNT" >> "$GITHUB_OUTPUT"
+
+          if [ "$COUNT" -gt 0 ]; then
+            echo "Found $COUNT new upstream commit(s), merging..."
+            git merge upstream/main --no-edit -m "chore(sync): merge upstream ZeldaBreath/GameChronicle main"
+            git push origin HEAD:main
+            echo "synced=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Already up to date with upstream/main."
+            echo "synced=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  build-portable:
+    needs: sync
+    if: needs.sync.outputs.synced == 'true' || inputs.build_after_sync == true
+    uses: ./.github/workflows/build-windows-exe.yml
+    with:
+      publish_release: ${{ inputs.publish_release != false }}
+    secrets: inherit

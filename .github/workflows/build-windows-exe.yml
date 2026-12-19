@@ -1,0 +1,102 @@
+name: Build Windows Portable EXE
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'desktop/**'
+      - 'app/**'
+      - 'web/**'
+      - 'main.py'
+      - 'requirements.txt'
+      - '.github/workflows/build-windows-exe.yml'
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Publish/update GitHub Release with portable EXE ZIP'
+        required: false
+        default: true
+        type: boolean
+  workflow_call:
+    inputs:
+      publish_release:
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_call' && 'main' || github.sha }}
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Run Rust unit tests
+        shell: pwsh
+        working-directory: desktop
+        run: cargo test -- --nocapture
+
+      - name: Build portable Windows EXE bundle
+        shell: pwsh
+        run: pwsh -File desktop/scripts/build-portable.ps1
+
+      - name: Detect build outputs
+        id: meta
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem desktop/dist/GameChronicle-v*-win64-portable.zip | Select-Object -First 1
+          if (-not $zip) { throw "Portable ZIP not found" }
+          $ver = "1.0.0"
+          $m = Select-String -Path app/version.py -Pattern 'APP_VERSION\s*=\s*"([^"]+)"' | Select-Object -First 1
+          if ($m) { $ver = $m.Matches[0].Groups[1].Value }
+          "zip_path=$($zip.FullName)" >> $env:GITHUB_OUTPUT
+          "zip_name=$($zip.Name)" >> $env:GITHUB_OUTPUT
+          "app_version=$ver" >> $env:GITHUB_OUTPUT
+
+      - name: Upload portable ZIP artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GameChronicle-v${{ steps.meta.outputs.app_version }}-win64-portable
+          path: ${{ steps.meta.outputs.zip_path }}
+          retention-days: 30
+
+      - name: Publish portable GitHub Release
+        if: inputs.publish_release == true || github.event_name == 'push'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "v${{ steps.meta.outputs.app_version }}-desktop"
+          $zip = "${{ steps.meta.outputs.zip_path }}"
+          $title = "GameChronicle v${{ steps.meta.outputs.app_version }} Portable Desktop EXE"
+          $notes = @"
+          ### GameChronicle 便携桌面版 (Tauri v2 + 内置独立 Python 3.12 运行时)
+
+          - **零环境安装**：已内置独立可移植 Python 3.12 及全部运行依赖（含 ffmpeg），解压后直接双击 ``GameChronicle.exe`` 即可使用。
+          - **游戏时零显存开销**：关闭窗口自动销毁 WebView2 仅保留轻量托盘后台追踪（壳子仅占 ~3-6 MB 内存、0 显存），点托盘图标秒开面板。
+          - **完整保留原版特性**：数据便携存放于 ``data/``、原生文件选择框、应用内一键在线更新/回退、可选本地语音独立环境均可正常使用。
+          - **持续同步上游**：基于 [ZeldaBreath/GameChronicle](https://github.com/ZeldaBreath/GameChronicle) 零侵入封装。
+          "@
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag $zip --clobber
+            gh release edit $tag --title $title --notes $notes
+          } else {
+            gh release create $tag $zip --title $title --notes $notes
+          }

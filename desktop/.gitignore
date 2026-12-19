@@ -1,0 +1,7 @@
+# Build & packaging outputs inside desktop/ (keeps root .gitignore untouched)
+target/
+dist/
+stage/
+gen/
+*.zip
+*.log

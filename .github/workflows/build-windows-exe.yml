@@ -86,12 +86,16 @@ jobs:
           $zip = "${{ steps.meta.outputs.zip_path }}"
           $title = "GameChronicle v${{ steps.meta.outputs.app_version }} Portable Desktop EXE"
           $notes = @"
-          ### GameChronicle 便携桌面版 (Tauri v2 + Rust 静态/代理加速 + 内置独立 Python 3.12 运行时)
+          ### GameChronicle 便携桌面版 (Tauri v2 + Rust 原生加速内核 + 内置独立 Python 3.12 运行时)
 
-          - **零环境安装**：内置独立可移植 Python 3.12 与全部运行依赖（含 ffmpeg），已预编译 `.pyc` 字节码，冷启动提速近 5 倍；解压后直接双击 ``GameChronicle.exe`` 即可使用。
-          - **Rust 本地加速网关**：前端 `/`、`/static/*`（2.5 MB JS/CSS）与 `/media/*` 由 Rust 多线程直出并启用 `ETag` + `immutable` 缓存（解锁 WebView2 V8 字节码磁盘缓存），与后台 Python 并行冷启动。
-          - **零画质损失 GPU 优化**：解耦全屏粒子画布与 12+ 块毛玻璃 `backdrop-filter` 层叠，保留 100% 真实毛玻璃与粒子观感；粒子帧率精准封顶 30 FPS 且窗口失焦自动停帧，彻底解决 4K 144Hz 屏幕开窗 GPU 飙升。
-          - **可自定义关闭与双托盘模式**：关闭窗口时可弹窗选择「缩小到系统托盘」或「直接退出」（支持记住选择，托盘菜单随时修改）；支持在「零显存模式（关窗销毁 WebView2，0 显存）」与「极速瞬开模式（隐藏窗口，<30ms 秒开且 0% GPU）」之间一键切换。
+          - **零环境安装 + `.pyc` 预编译**：内置独立可移植 Python 3.12 与全部运行依赖（含 ffmpeg），已预编译 `.pyc` 字节码，解压后直接双击 ``GameChronicle.exe`` 即可使用。
+          - **Rust 原生接管低频热路径（零上游改动）**：
+            - **首屏秒开快照缓存**：冷启动期间 Rust <1ms 直出上次总览/游戏库/历程/热力图快照，后台 Python 就绪后自动静默同步，打开即见完整游戏库；
+            - **Rust 原生静态/媒体网关**：`/`、`/static/*`（2.5 MB JS/CSS）与 `/media/*` 多线程直出并启用 `ETag` + `immutable` 缓存（解锁 WebView2 V8 字节码磁盘缓存）；
+            - **Rust 原生 Win11 文件/文件夹选择框**：接管浏览文件夹/录像/ROFL/程序选择框，彻底消灭每次点击冷启子 `python.exe` 的 300–600ms 卡顿（<10ms 瞬弹）；
+            - **Rust 原生窗口枚举与反作弊安全预览**：`/api/windows` 与 `/api/windows/{hwnd}/preview` 纯 Rust Win32 实现，不占 Python GIL 且严格保持反作弊安全被动截屏。
+          - **零画质损失 GPU 优化**：解耦全屏粒子画布与 12+ 块毛玻璃 `backdrop-filter` 层叠，保留 100% 真实毛玻璃与粒子观感；粒子封顶 30 FPS 且窗口失焦自动停帧，解决 4K 144Hz 屏幕开窗 GPU 飙升。
+          - **可自定义关闭与双托盘模式**：关闭窗口弹窗可选「缩小到托盘」或「直接退出」（支持记住选择，托盘菜单随时修改）；支持「零显存模式（销毁 WebView2，0 显存）」与「极速瞬开模式（隐藏窗口，<30ms 秒开且 0% GPU）」一键切换。
           - **持续同步上游**：基于 [ZeldaBreath/GameChronicle](https://github.com/ZeldaBreath/GameChronicle) 零侵入封装。
           "@
           gh release view $tag 2>$null

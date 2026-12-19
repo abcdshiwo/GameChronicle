@@ -4,7 +4,7 @@
 pub fn build_injected_head_snippet(desktop_token: &str) -> String {
     let token_json = serde_json::to_string(desktop_token).unwrap_or_else(|_| "\"\"".to_string());
     format!(
-        r#"<style id="gc-desktop-perf-css">
+        r##"<style id="gc-desktop-perf-css">
 /* Zero-visual-loss GPU fix:
    1. Lift ambient particle canvas ABOVE frosted-glass .panel/.kpi-card/.live-bar (z-index: 2)
       while keeping it below .sidebar (50) and modals (100+). All glass cards retain 100% real
@@ -239,6 +239,50 @@ html.gc-desktop-idle .gco-pulse {{
   }};
   syncIdleClass();
 
+  // Seamless handoff when cold-start first paint was served from Rust boot snapshot cache:
+  // as soon as the background Python backend finishes booting, quietly refresh live status & dashboard once.
+  const origFetch = window.fetch ? window.fetch.bind(window) : null;
+  let bootSnapshotUsed = false;
+  let handoffPolling = false;
+  function startBackendHandoffWatch() {{
+    if (handoffPolling || !origFetch) return;
+    handoffPolling = true;
+    let attempts = 0;
+    const poll = function () {{
+      attempts += 1;
+      if (attempts > 120) return;
+      origFetch("/__gc_desktop/backend-state", {{ cache: "no-store" }})
+        .then(function (r) {{ return r.json(); }})
+        .then(function (st) {{
+          if (st && st.ready) {{
+            if (typeof window.pollStatus === "function") window.pollStatus(true);
+            if (typeof window.pollBgTasks === "function") window.pollBgTasks(true);
+            if (typeof window.loadDashboard === "function" && (!window.location.hash || window.location.hash === "#dashboard")) {{
+              window.loadDashboard();
+            }}
+            return;
+          }}
+          if (st && st.failed) return;
+          window.setTimeout(poll, 250);
+        }})
+        .catch(function () {{ window.setTimeout(poll, 350); }});
+    }};
+    window.setTimeout(poll, 200);
+  }}
+  if (origFetch) {{
+    window.fetch = function () {{
+      return origFetch.apply(window, arguments).then(function (resp) {{
+        try {{
+          if (!bootSnapshotUsed && resp && resp.headers && resp.headers.get("x-gc-boot-snapshot") === "1") {{
+            bootSnapshotUsed = true;
+            startBackendHandoffWatch();
+          }}
+        }} catch (_) {{}}
+        return resp;
+      }});
+    }};
+  }}
+
   function ensureCloseModal() {{
     let ov = document.getElementById("gcDesktopCloseOverlay");
     if (ov) return ov;
@@ -304,7 +348,7 @@ html.gc-desktop-idle .gco-pulse {{
     ov.classList.add("open");
   }};
 }})();
-</script>"#
+</script>"##
     )
 }
 

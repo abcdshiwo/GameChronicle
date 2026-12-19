@@ -1,10 +1,13 @@
 pub mod backend;
+pub mod boot_cache;
 pub mod job_object;
 pub mod perf_patch;
 pub mod proxy;
 pub mod runtime;
 pub mod settings;
 pub mod tray;
+pub mod win_capture;
+pub mod win_dialogs;
 pub mod window;
 
 use std::env;

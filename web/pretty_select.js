@@ -213,7 +213,7 @@
     ctx.kind = _detectKind(sel);
     const opt = sel.options[sel.selectedIndex] || sel.options[0];
     ctx.trigger.disabled = Boolean(sel.disabled);
-    ctx.trigger.classList.toggle("is-filtered", Boolean(opt && opt.value !== "" && ["platform", "status", "rarity", "tag", "sort"].includes(ctx.kind)));
+    ctx.trigger.classList.toggle("is-filtered", Boolean(opt && opt.value !== "" && ["platform", "status", "rarity", "tag", "sort", "installed"].includes(ctx.kind)));
     if (opt) {
       ctx.valBox.innerHTML = _renderOptionInner(ctx.kind, opt, true);
       ctx.trigger.title = sel.title || opt.textContent || "";
@@ -309,7 +309,7 @@
     // Preserve explicit widths; compact inline selects keep auto width; form controls stretch 100%
     if (sel.style.width) {
       wrap.style.width = sel.style.width;
-    } else if (sel.classList.contains("pager-size-select") || sel.closest(".edition-row, .lib-pager, .row-inline")) {
+    } else if (sel.classList.contains("pager-size-select") || sel.closest(".edition-row, .lib-pager, .row-inline, .lol-persp-row")) {
       wrap.style.width = "auto";
     } else {
       wrap.style.width = "100%";
@@ -317,6 +317,8 @@
     if (sel.style.minWidth) wrap.style.minWidth = sel.style.minWidth;
     if (sel.style.maxWidth) wrap.style.maxWidth = sel.style.maxWidth;
     if (sel.style.flex) wrap.style.flex = sel.style.flex;
+    if (sel.style.marginLeft) wrap.style.marginLeft = sel.style.marginLeft;
+    if (sel.style.marginRight) wrap.style.marginRight = sel.style.marginRight;
     if (sel.classList.contains("input-sm")) wrap.classList.add("ps-sm");
 
     const trigger = document.createElement("button");

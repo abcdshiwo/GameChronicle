@@ -248,11 +248,6 @@
     }
   }
 
-  const _INST_TITLE_RE = /(?:纯音乐|钢琴|八音盒|交响|管弦|卡农|canon|river flows|kiss the rain|music box|orgel|piano|instrumental|\bost\b|\bbgm\b|overture|prelude|hyrule|zelda|castlevania|theme\b|field\b|castle\b|town\b|battle\b)/i;
-  function isLikelyInstrumentalTitle(title = "", artist = "") {
-    return _INST_TITLE_RE.test(`${title} ${artist}`);
-  }
-
   /* =========================================================================
      2. P-Producer Multi-Instrument Re-Arrangement Backing Synthesizers
      ========================================================================= */
@@ -805,8 +800,9 @@
       const chExpr = new Array(16).fill(127);
 
       const pushFinishedNote = (st, endTick) => {
-        if (endTick <= st.startTick) return;
-        const item = { ...st, endTick };
+        if (endTick < st.startTick) return;
+        const safeEnd = st.ch === 9 ? Math.max(st.startTick, endTick) : Math.max(st.startTick + 1, endTick);
+        const item = { ...st, endTick: safeEnd };
         if (st.ch === 9) {
           drumRaw.push(item);
         } else {
@@ -1410,14 +1406,15 @@
 
     // Score each vocal note by beat-grid hierarchy so strong beats are NEVER dropped for weak grace notes!
     const candidates = [];
+    const maxTime = Number(score.duration || 0) > 1 ? (Number(score.duration) - 0.3) : Infinity;
     for (let i = 0; i < vNotes.length; i++) {
       const vn = vNotes[i];
       let t = Number(vn.time || 0);
-      if (t < 0.05) continue;
+      if (t < 0 || t > maxTime) continue;
       // Softly tighten tiny MIDI humanization jitter (<= 18ms) onto the 1/16 beat grid
       const qIdx = Math.round((t - phaseOffset) / sixteenth);
       const qTime = phaseOffset + qIdx * sixteenth;
-      if (Math.abs(qTime - t) <= 0.018) t = qTime;
+      if (Math.abs(qTime - t) <= 0.018 && qTime >= 0) t = qTime;
 
       const mod16 = ((qIdx % 16) + 16) % 16;
       const isDownbeat = mod16 === 0 || mod16 === 8;
@@ -1427,7 +1424,7 @@
       const strength = (isDownbeat ? 3.2 : (isBeat ? 2.4 : (isEighth ? 1.5 : 0.75)))
         + (isPhraseStart ? 0.9 : 0)
         + Math.min(0.6, (vn.dur || 0.15) * 0.5);
-      candidates.push({ time: t, midi: vn.midi || 72, strength, isDownbeat, isBeat, isPhraseStart });
+      candidates.push({ time: t, midi: vn.midi || 72, strength, isDownbeat, isBeat, isEighth, isPhraseStart });
     }
 
     // Beat-priority selection: ensure chronological order after grid snapping, then replace weaker notes within minGap!
@@ -1466,14 +1463,15 @@
         }
       }
 
-      out.push({ lane, time: c.time, judged: false });
+      const div = c.isBeat ? 4 : (c.isEighth ? 8 : 16);
+      out.push({ lane, time: c.time, div, judged: false });
       laneLastT[lane] = c.time;
 
       // Musical 2-note chord accent strictly on strong bar downbeats / phrase climaxes
       if (diffKey !== "easy" && c.isDownbeat && c.isPhraseStart) {
         const pair = (lane + 2) % 4;
         if (c.time - laneLastT[pair] >= laneMinGap) {
-          out.push({ lane: pair, time: c.time, judged: false });
+          out.push({ lane: pair, time: c.time, div: 4, judged: false });
           laneLastT[pair] = c.time;
         }
       }
@@ -1575,7 +1573,8 @@
     const step8Sec = beatSec / 2;
     const timeSig = ctx.timeSig || "4/4";
     const swing = Number(ctx.swing || 0);
-    const producerKey = ctx.producerKey || "mitchie_m";
+    const rawProdKey = ctx.producerKey || "mitchie_m";
+    const producerKey = rawProdKey === "piano_rock" ? "wowaka" : rawProdKey;
     const pp = PRODUCERS[producerKey] || PRODUCERS.mitchie_m;
     const bk = pp.backing || "pop";
     const texture = barObj.texture || (barObj.section === "chorus" ? "full" : (barObj.section === "intro" || barObj.section === "outro" ? "sparse" : "groove"));
@@ -1788,7 +1787,7 @@
       label: "🎹 日系动漫",
       titles: ["星河物语", "晴空回响", "青春疾走", "夏日告白", "苍穹序曲", "流光约定"],
       personas: [
-        { sub: "疾走切分", mode: "major", timeSig: "4/4", swing: 0, bpmMin: 138, bpmMax: 154, leadInsts: ["piano", "synth"], counterInst: "musicbox", prod: "piano_rock", padVol: 0.042, hooks: ["synco_repeat", "run16_sparkle", "pickup_climb"] },
+        { sub: "疾走切分", mode: "major", timeSig: "4/4", swing: 0, bpmMin: 138, bpmMax: 154, leadInsts: ["piano", "synth"], counterInst: "musicbox", prod: "wowaka", padVol: 0.042, hooks: ["synco_repeat", "run16_sparkle", "pickup_climb"] },
         { sub: "王道剧场", mode: "major", timeSig: "4/4", swing: 0, bpmMin: 126, bpmMax: 140, leadInsts: ["piano", "violin"], counterInst: "flute", prod: "mitchie_m", padVol: 0.046, hooks: ["leap_hook", "pickup_climb", "synco_repeat"] },
       ],
       transposes: [-3, -2, 0, 2, 4, 5],
@@ -2382,7 +2381,6 @@
     schedProducerBackingStep,
     schedV3BackingBar,
     schedMidiEvent,
-    isLikelyInstrumentalTitle,
     parseMidiToScore,
     transcribeAudioToPureScore,
     buildChartFromScore,

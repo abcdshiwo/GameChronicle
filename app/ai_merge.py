@@ -875,6 +875,8 @@ def run_ai_merge_analysis(
         cfg = ai_service._resolve_provider(settings, tier="writer")
     if cfg.get("requires_key", True) and not cfg.get("api_key"):
         raise RuntimeError("尚未配置 AI API Key，请先在「设置与 AI」页面配置后再使用 AI 多平台分析。")
+    # Cap thinking level to LOW on bulk library merge analysis to prevent runaway thinking token bills
+    cfg = ai_service.cap_batch_thinking(cfg, "LOW")
 
     def _prog(pct: int, msg: str) -> None:
         if progress_cb:
@@ -1002,9 +1004,19 @@ def run_ai_merge_analysis(
     if batches:
         _prog(32, f"AI ({cfg['model']} · {eff_workers}路并发) 正在甄别移植/复刻与重制版（共 {len(batches)} 批，待判 {len(clusters_for_ai)} 组）...")
         done_b = 0
+        from app.task_manager import task_manager as _tm
+        parent_tid = _tm.get_current_task_id()
+
+        def _adjudicate_bound(b_arg: list[tuple[int, list[dict[str, Any]]]]) -> list[dict[str, Any]]:
+            prev_tid = _tm.bind_current_task(parent_tid)
+            try:
+                return _adjudicate_batch(b_arg, cfg)
+            finally:
+                _tm.bind_current_task(prev_tid)
+
         ex = ThreadPoolExecutor(max_workers=eff_workers, thread_name_prefix="gc-ai-merge")
         try:
-            futs = {ex.submit(_adjudicate_batch, batch, cfg): (b_idx, batch) for b_idx, batch in enumerate(batches)}
+            futs = {ex.submit(_adjudicate_bound, batch): (b_idx, batch) for b_idx, batch in enumerate(batches)}
             for fut in as_completed(futs):
                 if cancel_check and cancel_check():
                     for f in futs:

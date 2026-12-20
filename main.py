@@ -107,6 +107,8 @@ def main() -> None:
     parser.add_argument("--no-browser", action="store_true", help="Do not auto-open browser on start")
     parser.add_argument("--wait-port", type=float, default=0.0, help="Wait up to N seconds for port release on restart")
     args = parser.parse_args()
+    os.environ["GC_PORT"] = str(args.port)
+    os.environ["GC_HEADLESS"] = "1" if args.headless else "0"
 
     url = f"http://{HOST}:{args.port}"
     if args.wait_port > 0:
@@ -160,8 +162,24 @@ def main() -> None:
                 time.sleep(0.15)
                 os._exit(0)
 
+        def _shutdown_headless_only() -> None:
+            server.should_exit = True
+            tracker.stop()
+            try:
+                from app import rinne_voice_baker
+                rinne_voice_baker.baker.stop()
+            except Exception:
+                pass
+            try:
+                db.close_connection()
+            except Exception:
+                pass
+            time.sleep(0.15)
+            os._exit(0)
+
         from app import updater
         updater.register_restart_handler(_restart_headless)
+        updater.register_shutdown_handler(_shutdown_headless_only)
         print(f"GameChronicle running at {url} (Press Ctrl+C to stop)")
         try:
             server.run()
@@ -219,10 +237,25 @@ def main() -> None:
                 except Exception:
                     pass
 
+        def _request_shutdown_only() -> None:
+            # Stop tray cleanly WITHOUT setting `restarting`, so the elevated replacement can claim the port
+            if restarting.is_set():
+                return
+            for _ in range(20):
+                if tray_stop_ref:
+                    break
+                time.sleep(0.05)
+            if tray_stop_ref:
+                try:
+                    tray_stop_ref[0]()  # type: ignore[operator]
+                except Exception:
+                    pass
+
         from app import updater
         from app.tray import run_tray
 
         updater.register_restart_handler(_request_restart)
+        updater.register_shutdown_handler(_request_shutdown_only)
         try:
             run_tray(port=args.port, on_exit=_shutdown, on_restart=_request_restart, stop_ref=tray_stop_ref)
         finally:

@@ -223,10 +223,16 @@
   contain-intrinsic-size: 320px;
 }
 
-/* 3 Shelf Materials */
+/* 3 Shelf Materials (explicit text tokens so dark wood shelves remain readable in Light themes!) */
 .vnext-shelf-root.mat-indigo .vnext-shelf-group {
-  background: linear-gradient(180deg, rgba(13, 25, 48, 0.88) 0%, rgba(9, 17, 34, 0.94) 100%);
-  border-color: rgba(200, 164, 92, 0.22);
+  background: linear-gradient(180deg, rgba(13, 25, 48, 0.92) 0%, rgba(9, 17, 34, 0.96) 100%);
+  border-color: rgba(200, 164, 92, 0.24);
+  color: #eef4ff;
+}
+
+.vnext-shelf-root.mat-indigo .vnext-shelf-head .sh-meta,
+.vnext-shelf-root.mat-indigo .vnext-case-sub {
+  color: #a9b8d4;
 }
 
 .vnext-shelf-root.mat-indigo .vnext-shelf-plank {
@@ -236,8 +242,14 @@
 }
 
 .vnext-shelf-root.mat-cedar .vnext-shelf-group {
-  background: linear-gradient(180deg, rgba(46, 30, 20, 0.9) 0%, rgba(30, 19, 13, 0.96) 100%);
+  background: linear-gradient(180deg, rgba(46, 30, 20, 0.93) 0%, rgba(30, 19, 13, 0.97) 100%);
   border-color: rgba(217, 165, 108, 0.28);
+  color: #f8efe4;
+}
+
+.vnext-shelf-root.mat-cedar .vnext-shelf-head .sh-meta,
+.vnext-shelf-root.mat-cedar .vnext-case-sub {
+  color: #d6bfa7;
 }
 
 .vnext-shelf-root.mat-cedar .vnext-shelf-plank {
@@ -341,6 +353,13 @@
 .vnext-case:hover {
   transform: translateY(-10px) scale(1.035);
   z-index: 4;
+}
+
+.vnext-case.merge-selected,
+.vnext-spine.merge-selected {
+  outline: 2.5px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 8px;
 }
 
 .vnext-case-shell {
@@ -599,6 +618,11 @@
   gap: 12px;
   align-items: flex-start;
   animation: vnextWhisperIn 0.36s cubic-bezier(0.22, 1, 0.36, 1) both;
+  transition: bottom 0.22s ease;
+}
+
+body:has(#taskDock.visible) .vnext-rinne-whisper {
+  bottom: 136px;
 }
 
 @keyframes vnextWhisperIn {
@@ -864,6 +888,25 @@
   font-size: 12px;
   line-height: 1.55;
   color: var(--text, #e2e8f0);
+}
+
+.vnext-rc-pitch-lbl {
+  color: #bae6fd;
+}
+
+:root[data-theme-mode="light"] .vnext-rc-pitch {
+  background: rgba(14, 116, 144, 0.08);
+  border-left-color: rgba(14, 116, 144, 0.55);
+}
+
+:root[data-theme-mode="light"] .vnext-rc-pitch-lbl {
+  color: #0369a1;
+}
+
+:root[data-theme-mode="light"] .vnext-flag-badge {
+  background: rgba(3, 105, 161, 0.12);
+  color: #0369a1;
+  border-color: rgba(3, 105, 161, 0.32);
 }
 
 .vnext-rc-foot {

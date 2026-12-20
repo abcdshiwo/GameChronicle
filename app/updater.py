@@ -1,7 +1,7 @@
 """Open-source Software Updater for GameChronicle (GitHub Releases + Git Fast-Forward).
 
 Safety guarantees:
-- NEVER touches or overwrites `data/` (SQLite DB, screenshots, covers, exports, thumbs) or `.venv/`.
+- NEVER touches or overwrites `data/` (SQLite DB, screenshots, covers, exports, thumbs), `runtime/` (bundled portable Python), or `.venv/`.
 - Automatically creates a WAL-safe SQLite backup under `data/backups/` before applying any update.
 - Respects the user's configured HTTP proxy (`ai_proxy`) so GitHub checks work behind proxies.
 - Supports both Git-cloned developer installs (`git pull --ff-only`) and GitHub Release ZIP installs.
@@ -39,9 +39,12 @@ from app.version import (
 _UPDATE_CACHE_LOCK = threading.Lock()
 _UPDATE_CACHE: dict[str, Any] = {"data": None, "expires": 0.0, "repo": "", "channel": ""}
 _RESTART_HANDLER: Callable[[], None] | None = None
+_SHUTDOWN_HANDLER: Callable[[], None] | None = None
+_STOP_TRACKER_HOOK: Callable[[], None] | None = None
+_INVALIDATE_TRACKER_CACHE_HOOK: Callable[[], None] | None = None
 
 # Top-level files/directories that may be safely refreshed by a Release ZIP update.
-# User data (`data/`) and virtualenv (`.venv/`) are strictly excluded.
+# User data (`data/`), bundled portable runtime (`runtime/`), and virtualenv (`.venv/`) are strictly excluded.
 _SAFE_UPDATE_PREFIXES = (
     "app/",
     "web/",
@@ -49,6 +52,7 @@ _SAFE_UPDATE_PREFIXES = (
     "main.py",
     "requirements.txt",
     "README.md",
+    "ROADMAP.md",
     "LICENSE",
     "NOTICE.md",
     "start_gamechronicle.bat",
@@ -81,6 +85,31 @@ def _python_utf8_env() -> dict[str, str]:
     return env
 
 
+def _pip_isolated_env() -> dict[str, str]:
+    """Keep pip temp/build dirs inside project DATA_DIR/tmp to avoid C-drive writes."""
+    env = _python_utf8_env()
+    tmp_dir = DATA_DIR / "tmp"
+    try:
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        tmp_s = str(tmp_dir.resolve())
+        env["TMP"] = tmp_s
+        env["TEMP"] = tmp_s
+        env["PIP_DISABLE_PIP_VERSION_CHECK"] = "1"
+    except Exception:
+        pass
+    return env
+
+
+def register_restore_hooks(
+    stop_tracker_fn: Callable[[], None] | None = None,
+    invalidate_cache_fn: Callable[[], None] | None = None,
+) -> None:
+    """Register server-level tracker stop & cache-invalidation callbacks for safe DB snapshot restores."""
+    global _STOP_TRACKER_HOOK, _INVALIDATE_TRACKER_CACHE_HOOK
+    _STOP_TRACKER_HOOK = stop_tracker_fn
+    _INVALIDATE_TRACKER_CACHE_HOOK = invalidate_cache_fn
+
+
 def _console_python_exe() -> str:
     """Resolve sibling python.exe when running under pythonw.exe so pip stdout/stderr capture works cleanly."""
     py = Path(sys.executable)
@@ -95,6 +124,70 @@ def register_restart_handler(fn: Callable[[], None]) -> None:
     """Register main.py's graceful restart callback so both tray & web UI share one clean path."""
     global _RESTART_HANDLER
     _RESTART_HANDLER = fn
+
+
+def register_shutdown_handler(fn: Callable[[], None]) -> None:
+    """Register main.py's graceful exit-only callback (used when a UAC-elevated replacement is already launched)."""
+    global _SHUTDOWN_HANDLER
+    _SHUTDOWN_HANDLER = fn
+
+
+def request_elevated_app_restart(delay_seconds: float = 0.45) -> bool:
+    """Prompt Windows official UAC (`runas`) to relaunch GameChronicle elevated, then exit current process cleanly.
+
+    If the user cancels UAC, raises PermissionError and leaves the current server untouched.
+    """
+    if os.name != "nt":
+        raise RuntimeError("仅 Windows 系统支持 UAC 管理员提权重启")
+    import ctypes
+
+    is_headless = str(os.environ.get("GC_HEADLESS") or "0").strip() == "1"
+    exe = Path(sys.executable)
+    if not is_headless and exe.name.lower() == "python.exe":
+        pyw = exe.with_name("pythonw.exe")
+        if pyw.is_file():
+            exe = pyw
+    bound_port = str(os.environ.get("GC_PORT") or PORT)
+    arg_list = [
+        str((BASE_DIR / "main.py").resolve()),
+        "--port",
+        bound_port,
+        "--no-browser",
+        "--wait-port",
+        "25",
+    ]
+    if is_headless:
+        arg_list.append("--headless")
+    params = subprocess.list2cmdline(arg_list)
+
+    shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+    shell32.ShellExecuteW.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_wchar_p,
+        ctypes.c_wchar_p,
+        ctypes.c_wchar_p,
+        ctypes.c_wchar_p,
+        ctypes.c_int,
+    ]
+    shell32.ShellExecuteW.restype = ctypes.c_void_p
+    ret = int(shell32.ShellExecuteW(None, "runas", str(exe), params, str(BASE_DIR.resolve()), 0) or 0)
+    if ret <= 32:
+        raise PermissionError("已取消管理员权限授权，后台服务保持原状态运行")
+
+    def _exit_old() -> None:
+        if _SHUTDOWN_HANDLER is not None:
+            _SHUTDOWN_HANDLER()
+            return
+        try:
+            db.close_connection()
+        except Exception:
+            pass
+        os._exit(0)
+
+    t = threading.Timer(delay_seconds, _exit_old)
+    t.daemon = True
+    t.start()
+    return True
 
 
 def request_app_restart(delay_seconds: float = 0.55) -> bool:
@@ -346,6 +439,26 @@ def _build_client(timeout: float = 12.0) -> httpx.Client:
     )
 
 
+def _github_api_get_dual_route(
+    url: str,
+    *,
+    params: dict[str, Any] | None = None,
+    timeout: float = 14.0,
+) -> tuple[httpx.Response, dict[str, Any]]:
+    """Fetch a GitHub API JSON endpoint with automatic Proxy -> System Proxy -> Direct fallback."""
+    routes = _route_client_configs(timeout=timeout)
+    last_exc: Exception | None = None
+    for _lbl, r_kw in routes:
+        try:
+            with httpx.Client(**r_kw) as client:
+                resp = client.get(url, params=params)
+                return resp, r_kw
+        except Exception as exc:
+            last_exc = exc
+            continue
+    raise RuntimeError(f"无法连接 GitHub API（已尝试代理与直连）：{last_exc}")
+
+
 def _get_voice_pack_local_summary() -> dict[str, Any]:
     try:
         from app import rinne_voice_baker
@@ -528,52 +641,52 @@ def check_for_updates(force: bool = False, repo_override: str = "", channel_over
     }
 
     try:
-        with _build_client(timeout=14.0) as client:
-            # Strictly check latest official GitHub Release only
-            rr = client.get(f"https://api.github.com/repos/{repo}/releases/latest")
-            if rr.status_code == 200:
-                rd = rr.json()
-                tag = str(rd.get("tag_name") or "").strip()
-                rel_ver = tag.lstrip("vV") or cur["version"]
-                result["latest_version"] = rel_ver
-                result["release_tag"] = tag
-                result["release_name"] = str(rd.get("name") or tag)
-                result["release_notes"] = str(rd.get("body") or "").strip()[:6000]
-                result["release_url"] = str(rd.get("html_url") or result["releases_url"])
-                result["published_at"] = str(rd.get("published_at") or "")[:10]
-                result["download_url"] = _pick_release_zip_url(rd)
-                if _parse_semver(rel_ver) > _parse_semver(cur["version"]):
-                    result["has_update"] = True
-                    result["update_kind"] = "release"
-                    result["message"] = f"发现新稳定发行版 v{rel_ver}（当前 v{cur['version']}）"
-                else:
-                    result["message"] = f"当前已是最新稳定发行版（v{cur['version']}）"
-
-                # Resolve latest remote voice pack (reuse `rd` directly if it carries one, else scan recent releases)
-                try:
-                    from app import rinne_voice_baker
-                    vp_remote = rinne_voice_baker.pick_voice_pack_from_releases([rd], repo, target_tag=tag)
-                    if not vp_remote:
-                        vp_remote = rinne_voice_baker.find_remote_voice_pack_asset(
-                            repo_override=repo, target_tag=tag, client=client
-                        )
-                    vp_need, vp_reason = rinne_voice_baker.needs_voice_pack_update(
-                        vp_remote, vp_local, strict_untracked=False, current_app_version=cur["version"]
-                    )
-                    result["voice_pack"] = {
-                        **vp_local,
-                        "remote": vp_remote,
-                        "has_update": bool(vp_local.get("installed") and vp_need),
-                        "can_download": bool(vp_remote),
-                        "status_reason": vp_reason,
-                    }
-                except Exception:
-                    pass
-            elif rr.status_code == 404:
-                result["message"] = f"仓库 {repo} 暂无已发布的正式 Release"
+        # Strictly check latest official GitHub Release only (with dual-route Proxy -> Direct fallback)
+        rr, win_kw = _github_api_get_dual_route(f"https://api.github.com/repos/{repo}/releases/latest", timeout=14.0)
+        if rr.status_code == 200:
+            rd = rr.json()
+            tag = str(rd.get("tag_name") or "").strip()
+            rel_ver = tag.lstrip("vV") or cur["version"]
+            result["latest_version"] = rel_ver
+            result["release_tag"] = tag
+            result["release_name"] = str(rd.get("name") or tag)
+            result["release_notes"] = str(rd.get("body") or "").strip()[:6000]
+            result["release_url"] = str(rd.get("html_url") or result["releases_url"])
+            result["published_at"] = str(rd.get("published_at") or "")[:10]
+            result["download_url"] = _pick_release_zip_url(rd)
+            if _parse_semver(rel_ver) > _parse_semver(cur["version"]):
+                result["has_update"] = True
+                result["update_kind"] = "release"
+                result["message"] = f"发现新稳定发行版 v{rel_ver}（当前 v{cur['version']}）"
             else:
-                rl_msg = _github_rate_limit_msg(rr)
-                raise RuntimeError(rl_msg or f"GitHub Releases 查询返回 HTTP {rr.status_code}")
+                result["message"] = f"当前已是最新稳定发行版（v{cur['version']}）"
+
+            # Resolve latest remote voice pack (reuse `rd` directly if it carries one, else scan recent releases)
+            try:
+                from app import rinne_voice_baker
+                vp_remote = rinne_voice_baker.pick_voice_pack_from_releases([rd], repo, target_tag=tag)
+                if not vp_remote:
+                    with httpx.Client(**win_kw) as vp_client:
+                        vp_remote = rinne_voice_baker.find_remote_voice_pack_asset(
+                            repo_override=repo, target_tag=tag, client=vp_client
+                        )
+                vp_need, vp_reason = rinne_voice_baker.needs_voice_pack_update(
+                    vp_remote, vp_local, strict_untracked=False, current_app_version=cur["version"]
+                )
+                result["voice_pack"] = {
+                    **vp_local,
+                    "remote": vp_remote,
+                    "has_update": bool(vp_local.get("installed") and vp_need),
+                    "can_download": bool(vp_remote),
+                    "status_reason": vp_reason,
+                }
+            except Exception:
+                pass
+        elif rr.status_code == 404:
+            result["message"] = f"仓库 {repo} 暂无已发布的正式 Release"
+        else:
+            rl_msg = _github_rate_limit_msg(rr)
+            raise RuntimeError(rl_msg or f"GitHub Releases 查询返回 HTTP {rr.status_code}")
 
     except Exception as exc:
         return {
@@ -679,12 +792,11 @@ def restore_database_backup(filename: str) -> dict[str, Any]:
             chk_conn.close()
 
     # Stop any active tracker session cleanly so it does not write stale IDs into restored DB
-    try:
-        from app.tracker import tracker
-        if tracker.is_game_running():
-            tracker.force_stop_session(trigger_ai=False, discard=True)
-    except Exception:
-        pass
+    if _STOP_TRACKER_HOOK is not None:
+        try:
+            _STOP_TRACKER_HOOK()
+        except Exception:
+            pass
 
     with db.suspended_connection():
         safety_path = backup_database("pre_restore", preserve_paths={src})
@@ -707,11 +819,11 @@ def restore_database_backup(filename: str) -> dict[str, Any]:
         db.invalidate_installed_cache()
     except Exception:
         pass
-    try:
-        from app.tracker import tracker
-        tracker.invalidate_games_cache()
-    except Exception:
-        pass
+    if _INVALIDATE_TRACKER_CACHE_HOOK is not None:
+        try:
+            _INVALIDATE_TRACKER_CACHE_HOOK()
+        except Exception:
+            pass
     return {
         "ok": True,
         "restored": fname,
@@ -746,7 +858,7 @@ def _is_safe_rel_path(rel: str) -> bool:
     parts = norm.split("/")
     if ".." in parts or "__pycache__" in parts or norm.endswith((".pyc", ".pyo")):
         return False
-    if norm.startswith(("data/", ".venv/", ".git/", "tmp/")):
+    if norm.startswith(("data/", ".venv/", "runtime/", ".git/", "tmp/")):
         return False
     return any(norm == p or (p.endswith("/") and norm.startswith(p)) for p in _SAFE_UPDATE_PREFIXES)
 
@@ -818,11 +930,55 @@ def _extract_zip_safely(zip_path: Path) -> int:
             shutil.rmtree(stage_dir, ignore_errors=True)
 
 
+def _sync_requirements_pip(proxy: str = "") -> None:
+    """Install updated requirements.txt into active runtime/.venv with Tsinghua mirror fallback."""
+    base_cmd = [
+        _console_python_exe(),
+        "-m",
+        "pip",
+        "install",
+        "--no-cache-dir",
+        "--prefer-binary",
+        "-r",
+        str(BASE_DIR / "requirements.txt"),
+        "--disable-pip-version-check",
+        "-q",
+    ]
+    attempts: list[list[str]] = []
+    if proxy:
+        attempts.append([*base_cmd, "--proxy", proxy])
+    attempts.append(list(base_cmd))
+    attempts.append([
+        *base_cmd,
+        "-i",
+        "https://pypi.tuna.tsinghua.edu.cn/simple",
+        "--trusted-host",
+        "pypi.tuna.tsinghua.edu.cn",
+    ])
+    last_err = ""
+    for cmd in attempts:
+        r_pip = subprocess.run(
+            cmd,
+            cwd=str(BASE_DIR),
+            env=_pip_isolated_env(),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=CREATE_NO_WINDOW,
+            timeout=240,
+        )
+        if r_pip.returncode == 0:
+            return
+        last_err = (r_pip.stderr or r_pip.stdout or "").strip()[:260]
+    raise RuntimeError(last_err or "pip install 返回非零退出码")
+
+
 def apply_update(
     progress_cb: Callable[[int, str], None] | None = None,
     cancel_event: Any = None,
 ) -> dict[str, Any]:
-    """Safely back up DB, pull/download latest code (preserving data/ & .venv/), and sync Python deps."""
+    """Safely back up DB, pull/download latest code (preserving data/, runtime/ & .venv/), and sync Python deps."""
     def _rep(p: int, msg: str) -> None:
         if progress_cb:
             try:
@@ -897,22 +1053,10 @@ def apply_update(
     deps_updated = False
     if req_after and req_after != req_before:
         _rep(78, "检测到依赖变更，正在自动同步 Python 依赖...")
-        pip_cmd = [_console_python_exe(), "-m", "pip", "install", "-r", str(BASE_DIR / "requirements.txt"), "--disable-pip-version-check", "-q"]
-        if proxy:
-            pip_cmd.extend(["--proxy", proxy])
-        r_pip = subprocess.run(
-            pip_cmd,
-            cwd=str(BASE_DIR),
-            env=_python_utf8_env(),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            creationflags=CREATE_NO_WINDOW,
-            timeout=240,
-        )
-        if r_pip.returncode != 0:
-            raise RuntimeError(f"代码已更新，但依赖同步失败：{r_pip.stderr.strip()[:260]}")
+        try:
+            _sync_requirements_pip(proxy)
+        except Exception as exc:
+            raise RuntimeError(f"代码已更新，但依赖同步失败：{exc}") from exc
         deps_updated = True
 
     # If the user already has a local voice pack installed, automatically sync/update it too
@@ -964,39 +1108,42 @@ def list_stable_releases(repo_override: str = "", include_prerelease: bool = Fal
     source_note = ""
 
     try:
-        with _build_client(timeout=14.0) as client:
-            rr = client.get(f"https://api.github.com/repos/{repo}/releases", params={"per_page": 25})
-            if rr.status_code == 200:
-                for rd in rr.json() or []:
-                    if rd.get("draft"):
-                        continue
-                    is_pre = bool(rd.get("prerelease"))
-                    if is_pre and not include_prerelease:
-                        continue
-                    tag = str(rd.get("tag_name") or "").strip()
-                    if not tag:
-                        continue
-                    ver = tag.lstrip("vV")
-                    dl_url = _pick_release_zip_url(rd)
-                    releases.append(
-                        {
-                            "tag_name": tag,
-                            "version": ver,
-                            "name": str(rd.get("name") or tag).strip(),
-                            "published_at": str(rd.get("published_at") or "")[:10],
-                            "prerelease": is_pre,
-                            "download_url": dl_url,
-                            "html_url": str(rd.get("html_url") or f"https://github.com/{repo}/releases/tag/{tag}"),
-                            "notes_preview": str(rd.get("body") or "").strip()[:400],
-                            "is_current": bool(cur_ver and (_parse_semver(ver) == cur_sem)),
-                        }
-                    )
-                source_note = f"GitHub Releases ({len(releases)} 个稳定版)" if releases else "仓库尚未发布正式 Release"
-            elif rr.status_code == 404:
-                source_note = "仓库暂未公开或尚未发布正式 Release"
-            else:
-                rl_msg = _github_rate_limit_msg(rr)
-                source_note = rl_msg or f"GitHub Releases 查询返回 HTTP {rr.status_code}"
+        rr, _win_kw = _github_api_get_dual_route(
+            f"https://api.github.com/repos/{repo}/releases",
+            params={"per_page": 25},
+            timeout=14.0,
+        )
+        if rr.status_code == 200:
+            for rd in rr.json() or []:
+                if rd.get("draft"):
+                    continue
+                is_pre = bool(rd.get("prerelease"))
+                if is_pre and not include_prerelease:
+                    continue
+                tag = str(rd.get("tag_name") or "").strip()
+                if not tag:
+                    continue
+                ver = tag.lstrip("vV")
+                dl_url = _pick_release_zip_url(rd)
+                releases.append(
+                    {
+                        "tag_name": tag,
+                        "version": ver,
+                        "name": str(rd.get("name") or tag).strip(),
+                        "published_at": str(rd.get("published_at") or "")[:10],
+                        "prerelease": is_pre,
+                        "download_url": dl_url,
+                        "html_url": str(rd.get("html_url") or f"https://github.com/{repo}/releases/tag/{tag}"),
+                        "notes_preview": str(rd.get("body") or "").strip()[:400],
+                        "is_current": bool(cur_ver and (_parse_semver(ver) == cur_sem)),
+                    }
+                )
+            source_note = f"GitHub Releases ({len(releases)} 个稳定版)" if releases else "仓库尚未发布正式 Release"
+        elif rr.status_code == 404:
+            source_note = "仓库暂未公开或尚未发布正式 Release"
+        else:
+            rl_msg = _github_rate_limit_msg(rr)
+            source_note = rl_msg or f"GitHub Releases 查询返回 HTTP {rr.status_code}"
     except Exception as exc:
         source_note = f"拉取 GitHub Releases 失败：{exc}"
 
@@ -1101,10 +1248,12 @@ def rollback_to_version(
         # Resolve official release asset URL server-side for the trusted repo (never execute arbitrary client URLs)
         dl = ""
         try:
-            with _build_client(timeout=14.0) as client:
-                rr = client.get(f"https://api.github.com/repos/{repo}/releases/tags/{urllib.parse.quote(tag, safe='')}")
-                if rr.status_code == 200:
-                    dl = _pick_release_zip_url(rr.json() or {})
+            rr, _win_kw = _github_api_get_dual_route(
+                f"https://api.github.com/repos/{repo}/releases/tags/{urllib.parse.quote(tag, safe='')}",
+                timeout=14.0,
+            )
+            if rr.status_code == 200:
+                dl = _pick_release_zip_url(rr.json() or {})
         except Exception:
             dl = ""
         if not dl:
@@ -1138,22 +1287,10 @@ def rollback_to_version(
     deps_updated = False
     if req_after and req_after != req_before:
         _rep(80, "正在同步目标版本 Python 依赖...")
-        pip_cmd = [_console_python_exe(), "-m", "pip", "install", "-r", str(BASE_DIR / "requirements.txt"), "--disable-pip-version-check", "-q"]
-        if proxy:
-            pip_cmd.extend(["--proxy", proxy])
-        r_pip = subprocess.run(
-            pip_cmd,
-            cwd=str(BASE_DIR),
-            env=_python_utf8_env(),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            creationflags=CREATE_NO_WINDOW,
-            timeout=240,
-        )
-        if r_pip.returncode != 0:
-            raise RuntimeError(f"代码已切换，但依赖同步失败：{r_pip.stderr.strip()[:260]}")
+        try:
+            _sync_requirements_pip(proxy)
+        except Exception as exc:
+            raise RuntimeError(f"代码已切换，但依赖同步失败：{exc}") from exc
         deps_updated = True
 
     # If the user already has a local voice pack installed, sync it to the matching release tag too

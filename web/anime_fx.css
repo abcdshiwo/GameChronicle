@@ -3,16 +3,29 @@
    Era Museum & Collapsible Mascot Companion Styles
    ===================================================================== */
 
-/* Ambient Canvas & Confetti Overlays */
+/* Ambient Canvas & Confetti Overlays
+   GPU optimization: keep particle canvas ABOVE frosted-glass .app-shell panels (z-index: 2)
+   and below modals/popovers (1800+) so backdrop-filter panels blur ONLY the static wallpaper
+   and never trigger per-frame full-viewport Gaussian blur readbacks. */
 .gc-particle-canvas {
   position: fixed;
   inset: 0;
   width: 100vw;
   height: 100vh;
   pointer-events: none;
-  z-index: 1;
-  opacity: 0.92;
+  z-index: 12;
+  opacity: 0.72;
+  contain: strict;
   transition: opacity 0.35s ease;
+}
+/* Pause decorative infinite CSS animations while the browser window is unfocused or hidden */
+html.gc-window-idle .pulse-dot.active,
+html.gc-window-idle .gc-gacha-orb,
+html.gc-window-idle .gacha-idle-orb,
+html.gc-window-idle .gacha-orb-ring,
+html.gc-window-idle .gco-pulse,
+html.gc-window-idle .rt-badge::after {
+  animation-play-state: paused !important;
 }
 .gc-confetti-canvas {
   position: fixed;

@@ -4622,10 +4622,49 @@ def get_arcade_track(track_id: int) -> dict[str, Any] | None:
     return _row_to_arcade_track(row, include_score=True) if row else None
 
 
+_MAX_ARCADE_SCORE_JSON_BYTES = 2 * 1024 * 1024
+
+
+def _coerce_arcade_float(val: Any, default: float, lo: float, hi: float) -> float:
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return default
+    if f != f or f == float("inf") or f == float("-inf"):
+        return default
+    return max(lo, min(hi, f))
+
+
+def _coerce_arcade_int(val: Any, default: int, lo: int, hi: int) -> int:
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return default
+    if f != f or f == float("inf") or f == float("-inf"):
+        return default
+    return max(lo, min(hi, int(round(f))))
+
+
+def _serialize_arcade_score(score_obj: Any) -> str:
+    if not isinstance(score_obj, dict):
+        raise ValueError("score 必须为 JSON 对象")
+    try:
+        raw = json.dumps(score_obj, ensure_ascii=False, allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"谱面 JSON 包含非法数值或不可序列化字段：{exc}") from exc
+    if len(raw.encode("utf-8")) > _MAX_ARCADE_SCORE_JSON_BYTES:
+        raise ValueError("谱面数据过大（上限 2 MB）")
+    return raw
+
+
 def save_arcade_track(payload: dict[str, Any]) -> dict[str, Any]:
     now = now_iso()
-    score_obj = payload.get("score") or {}
-    notes_cnt = int(payload.get("notes_count") or len((score_obj or {}).get("vocal_notes") or []))
+    score_obj = payload.get("score") if isinstance(payload.get("score"), dict) else {}
+    score_str = _serialize_arcade_score(score_obj)
+    default_notes = len(score_obj.get("vocal_notes") or []) if isinstance(score_obj.get("vocal_notes"), list) else 0
+    notes_cnt = _coerce_arcade_int(payload.get("notes_count"), default_notes, 0, 50000)
+    bpm = _coerce_arcade_int(payload.get("bpm"), 120, 55, 220)
+    duration = _coerce_arcade_float(payload.get("duration"), 60.0, 1.0, 600.0)
     with get_db() as conn:
         cur = conn.execute(
             """
@@ -4636,18 +4675,18 @@ def save_arcade_track(payload: dict[str, Any]) -> dict[str, Any]:
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?)
             """,
             (
-                str(payload.get("title") or "未命名曲目").strip()[:120],
+                str(payload.get("title") or "未命名曲目").strip()[:120] or "未命名曲目",
                 str(payload.get("artist") or "").strip()[:120],
-                str(payload.get("kind") or "audio_pure").strip()[:32],
+                str(payload.get("kind") or "audio_pure").strip()[:32] or "audio_pure",
                 1 if payload.get("is_instrumental", True) else 0,
-                str(payload.get("lead_instrument") or "auto").strip()[:32],
-                max(55, min(220, int(round(float(payload.get("bpm") or 120))))),
+                str(payload.get("lead_instrument") or "auto").strip()[:32] or "auto",
+                bpm,
                 str(payload.get("musical_key") or "").strip()[:40],
-                float(payload.get("duration") or 60.0),
+                duration,
                 str(payload.get("producer_style") or "mitchie_m").strip()[:32],
                 str(payload.get("voice_id") or "").strip()[:32],
                 notes_cnt,
-                json.dumps(score_obj, ensure_ascii=False),
+                score_str,
                 1 if (payload.get("favorite") or payload.get("is_favorite")) else 0,
                 now,
                 now,
@@ -4663,53 +4702,55 @@ def update_arcade_track(track_id: int, patch: dict[str, Any]) -> dict[str, Any] 
     if "title" in patch and str(patch["title"] or "").strip():
         sets.append("title = ?")
         vals.append(str(patch["title"]).strip()[:120])
-    if "artist" in patch:
+    if "artist" in patch and patch["artist"] is not None:
         sets.append("artist = ?")
         vals.append(str(patch["artist"] or "").strip()[:120])
     if "kind" in patch and str(patch["kind"] or "").strip():
         sets.append("kind = ?")
         vals.append(str(patch["kind"]).strip()[:32])
-    if "is_instrumental" in patch:
+    if "is_instrumental" in patch and patch["is_instrumental"] is not None:
         sets.append("is_instrumental = ?")
         vals.append(1 if patch["is_instrumental"] else 0)
-    if "lead_instrument" in patch:
+    if "lead_instrument" in patch and patch["lead_instrument"] is not None:
         sets.append("lead_instrument = ?")
-        vals.append(str(patch["lead_instrument"] or "auto").strip()[:32])
+        vals.append(str(patch["lead_instrument"] or "auto").strip()[:32] or "auto")
     if "bpm" in patch and patch["bpm"] is not None:
         sets.append("bpm = ?")
-        vals.append(max(55, min(220, int(round(float(patch["bpm"] or 120))))))
-    if "musical_key" in patch:
+        vals.append(_coerce_arcade_int(patch["bpm"], 120, 55, 220))
+    if "musical_key" in patch and patch["musical_key"] is not None:
         sets.append("musical_key = ?")
         vals.append(str(patch["musical_key"] or "").strip()[:40])
     if "duration" in patch and patch["duration"] is not None:
         sets.append("duration = ?")
-        vals.append(float(patch["duration"] or 60.0))
-    if "producer_style" in patch:
+        vals.append(_coerce_arcade_float(patch["duration"], 60.0, 1.0, 600.0))
+    if "producer_style" in patch and patch["producer_style"] is not None:
         sets.append("producer_style = ?")
         vals.append(str(patch["producer_style"] or "mitchie_m").strip()[:32])
-    if "voice_id" in patch:
+    if "voice_id" in patch and patch["voice_id"] is not None:
         sets.append("voice_id = ?")
         vals.append(str(patch["voice_id"] or "").strip()[:32])
     if "score" in patch and isinstance(patch["score"], dict):
         score_obj = patch["score"]
         sets.append("score_json = ?")
-        vals.append(json.dumps(score_obj, ensure_ascii=False))
-        notes_cnt = int(patch.get("notes_count") or len(score_obj.get("vocal_notes") or []))
+        vals.append(_serialize_arcade_score(score_obj))
+        default_notes = len(score_obj.get("vocal_notes") or []) if isinstance(score_obj.get("vocal_notes"), list) else 0
+        notes_cnt = _coerce_arcade_int(patch.get("notes_count"), default_notes, 0, 50000)
         sets.append("notes_count = ?")
         vals.append(notes_cnt)
     elif "notes_count" in patch and patch["notes_count"] is not None:
         sets.append("notes_count = ?")
-        vals.append(max(0, int(patch["notes_count"] or 0)))
+        vals.append(_coerce_arcade_int(patch["notes_count"], 0, 0, 50000))
     if "favorite" in patch or "is_favorite" in patch:
         fav_v = patch["is_favorite"] if "is_favorite" in patch else patch["favorite"]
-        sets.append("favorite = ?")
-        vals.append(1 if fav_v else 0)
-    if "play_inc" in patch:
+        if fav_v is not None:
+            sets.append("favorite = ?")
+            vals.append(1 if fav_v else 0)
+    if "play_inc" in patch and patch["play_inc"] is not None:
         sets.append("play_count = play_count + ?")
-        vals.append(max(1, int(patch["play_inc"] or 1)))
-    if "best_score" in patch:
+        vals.append(_coerce_arcade_int(patch["play_inc"], 1, 1, 1000))
+    if "best_score" in patch and patch["best_score"] is not None:
         sets.append("best_score = MAX(best_score, ?)")
-        vals.append(max(0, int(patch["best_score"] or 0)))
+        vals.append(_coerce_arcade_int(patch["best_score"], 0, 0, 10000000))
     if not sets:
         return get_arcade_track(track_id)
     sets.append("updated_at = ?")

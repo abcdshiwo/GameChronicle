@@ -62,6 +62,7 @@ DEFAULT_SETTINGS = {
     "ai_chat_model": "",                     # empty = inherit ai_vision_model (or selected chat provider default)
     "ai_chat_thinking_level": "LOW",         # "" (model default) / MINIMAL / LOW / MEDIUM / HIGH / XHIGH
     "ai_web_search_enabled": True,           # enable universal live web search across all AI providers & tiers
+    "ai_batch_web_search": False,            # cost-saving mode: keep bulk organize/batch ratings off paid web search by default
     "ai_chat_web_search": True,              # quick toggle for live web search in Rinne real-time chat
     "ai_pack_2x2_grid": True,                # pack 4 process frames into 1 2x2 grid image (4x cheaper, sends ALL frames!)
     "ai_max_grid_images": 40,                # up to 40 grids = 160 process frames + all highlights!

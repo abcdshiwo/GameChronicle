@@ -10,9 +10,8 @@
   <link rel="stylesheet" href="/static/anime_fx.css" />
   <link rel="stylesheet" href="/static/recap_studio.css" />
   <link rel="stylesheet" href="/static/recap_film.css" />
-  <link rel="stylesheet" href="/static/secret_arcade.css" />
   <link rel="stylesheet" href="/static/secret_3d_girl.css?v=33" />
-  <link rel="stylesheet" href="/static/power_features.css?v=2" />
+  <link rel="stylesheet" href="/static/power_features.css?v=3" />
   <link rel="stylesheet" href="/static/ratings_ui.css" />
   <link rel="stylesheet" href="/static/ux_extras.css" />
   <link rel="stylesheet" href="/static/pretty_select.css" />
@@ -111,7 +110,7 @@
           </div>
         </div>
         <div class="live-right" id="liveRight">
-          <button class="btn btn-accent" id="btnQuickAdd" onclick="if(window.openGameModal)openGameModal()">+ 添加游戏</button>
+          <button class="btn btn-accent" id="btnQuickAdd" onclick="if(window.openAddGameModal)openAddGameModal()">+ 添加游戏</button>
           <button class="btn btn-outline" id="btnQuickSteam" onclick="if(window.openSteamModal)openSteamModal()">扫描全平台 PC 游戏</button>
         </div>
       </header>
@@ -317,17 +316,12 @@
               <option value="D">D 避雷雷作</option>
               <option value="none">未定级</option>
             </select>
-            <div class="gc-sort-group">
-              <select id="gameSortKey" class="input" style="width:124px" title="排序方式">
-                <option value="">最近游玩</option>
-                <option value="time">游玩时长</option>
-                <option value="score">综合评分</option>
-                <option value="year">发售年份</option>
-                <option value="ach">成就进度</option>
-                <option value="shots">截图数量</option>
-                <option value="name">名称</option>
-              </select>
-              <button type="button" class="btn btn-ghost gc-sort-dir" id="btnGameSortDir" title="切换降序 / 升序" data-dir="desc">↓</button>
+            <div class="gc-sort-group" id="gameSortGroup">
+              <button type="button" class="ps-trigger input gc-sort-trigger" id="btnGameSortMenu" aria-haspopup="dialog" aria-expanded="false" title="排序方式（支持多条件组合排序）">
+                <span class="ps-val" id="gameSortTriggerVal"><span class="ps-ico ps-ico-em">🕒</span><span class="ps-lbl">最近游玩</span></span>
+                <span class="ps-arrow" aria-hidden="true"><svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M2.5 4.5L6 8L9.5 4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+              </button>
+              <button type="button" class="btn btn-ghost gc-sort-dir" id="btnGameSortDir" title="当前：降序（点击切换升序）" data-dir="desc">↓</button>
             </div>
             <button type="button" class="btn btn-ghost gc-filter-reset" id="btnResetLibFilters" title="重置全部筛选与排序" aria-label="重置筛选">
               <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -363,7 +357,6 @@
                 <div class="gc-menu-group-lbl">其它</div>
                 <button type="button" class="gc-menu-item" id="btnOpenMergeGames">🔀 手动合并</button>
                 <button type="button" class="gc-menu-item" id="btnBatchFetchCovers">🖼 补全 / 刷新封面</button>
-                <button type="button" class="gc-menu-item" id="btnOpenGachaLib" onclick="openGachaModal()">🎰 命运扭蛋</button>
               </div>
             </div>
             <button class="btn btn-accent" id="btnOpenAddGame">+ 添加游戏</button>
@@ -953,7 +946,7 @@
                 <input type="text" id="setProxy" class="input" placeholder="例如 http://127.0.0.1:7890" />
               </div>
               <div>
-                <label class="field-label">旗舰写作模型（写评测小作文 & 回顾金句）</label>
+                <label class="field-label">旗舰写作模型（写评测小作文、回顾金句 & AI 复盘）</label>
                 <div class="gc-mp-wrap">
                   <div class="gc-mp-row">
                     <input type="text" id="setWriterModel" class="input" placeholder="gemini-4-neon" autocomplete="off" />
@@ -973,7 +966,7 @@
                   <option value="HIGH">HIGH（高深度 · 深度长评推荐）</option>
                   <option value="XHIGH">XHIGH（极高深度 · Hydrogen 专属）</option>
                 </select>
-                <div class="field-hint">写长评小作文与金句建议 HIGH 或 MEDIUM；支持 Gemini 3/4、2.5 与 OpenAI 兼容接口</div>
+                <div class="field-hint">写长评小作文、回顾金句与对局 AI 深度复盘建议 HIGH 或 MEDIUM；支持 Gemini 3/4、2.5 与 OpenAI 兼容接口</div>
               </div>
               <div id="settingsChatAiRow" style="display:none">
                 <label class="field-label">💬 凛音实时聊天模型（可单独指定快速对话模型，留空沿用主模型）</label>
@@ -1018,7 +1011,26 @@
                 <input type="checkbox" id="setAiWebSearch" checked />
                 🌐 全局启用 AI 联网搜索（全服务商通用：Gemini / Claude / 千问 / 智谱 / Grok / OpenRouter 走原生联网，GPT / DeepSeek / Kimi / 豆包 / Ollama 等自动走实时多源检索，实时聊天默认生效）
               </label>
+              <label class="checkbox-label">
+                <input type="checkbox" id="setAiBatchWebSearch" />
+                💰 全库批量整理时也开启联网搜索（默认关闭 · 推荐关闭省钱：关闭后全库智能整理 / 批量补分 / 复古译名不产生高价联网搜索费且自动提速，单款游戏详情页刷新、评测与实时聊天仍照常联网）
+              </label>
               <div class="field-hint" style="margin-top:-2px">🛡️ 全部模型均已固定采用最低安全防护级别（Gemini 全 5 项安全阈值设为 OFF，兼容回落 BLOCK_NONE），不无端拦截成人向 / 动作 / 恐怖 / 暗黑奇幻题材游戏讨论。</div>
+            </div>
+
+            <div class="ai-usage-panel" id="aiUsagePanel">
+              <div class="ai-usage-head">
+                <span style="font-size:12.5px;font-weight:700">🪙 本机 AI Token 消耗统计（输出含思考链）</span>
+                <div style="display:flex;gap:6px">
+                  <button type="button" class="btn btn-sm btn-ghost" id="btnRefreshAiUsage" style="padding:2px 8px;font-size:11.5px">↻ 刷新</button>
+                  <button type="button" class="btn btn-sm btn-ghost" id="btnResetAiUsage" style="padding:2px 8px;font-size:11.5px">清零</button>
+                </div>
+              </div>
+              <div class="ai-usage-grid" id="aiUsageGrid">
+                <div class="ai-usage-card muted">加载统计中...</div>
+              </div>
+              <div class="ai-usage-models" id="aiUsageModels" style="display:none"></div>
+              <div class="field-hint" style="margin:0">全库批量整理已自动压低思考深度以节省费用；单次后台任务的实时消耗也会同步显示在右下角任务卡片中。</div>
             </div>
 
             <details class="adv-details">
@@ -1202,7 +1214,7 @@
                 <label class="checkbox-label" style="font-weight:700">
                   <input type="checkbox" id="setRinneEnabled" checked /> ❄️ 启用隐藏雪窗伙伴「凛音」（关闭后隐藏浮窗与入口；开启时刷新页面自动保持上次状态）
                 </label>
-                <label class="checkbox-label" style="width:100%;font-size:12.5px;color:var(--muted)">
+                <label class="checkbox-label" style="width:100%;font-size:12.5px;color:var(--text-muted)">
                   <input type="checkbox" id="setRinnePassive" checked /> ✨ 开启「凛音 · 静默陪伴感应」（长局退出问候 / 通关白金祝贺 / 深夜 1 点后轻催睡，100% 纯只读无注入）
                 </label>
                 <div class="row-inline" style="gap:8px;flex-wrap:wrap">
@@ -2610,14 +2622,12 @@
   <!-- Toast container -->
   <div id="toastStack" class="toast-stack"></div>
 
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v=2"></script>
   <script src="/static/anime_fx.js"></script>
   <script src="/static/recap_studio.js"></script>
   <script src="/static/recap_film.js"></script>
-  <script src="/static/vocaloid_engine.js"></script>
-  <script src="/static/rhythm_dsp_engine.js"></script>
-  <script src="/static/secret_arcade.js"></script>
-  <script type="module" src="/static/secret_3d_girl.js?v=34"></script>
+  <script src="/static/secret_arcade_boot.js"></script>
+  <script type="module" src="/static/secret_3d_girl.js?v=35"></script>
   <script src="/static/power_features.js"></script>
   <script src="/static/ratings_ui.js"></script>
   <script src="/static/smart_organize.js"></script>

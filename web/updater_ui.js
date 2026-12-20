@@ -296,7 +296,7 @@
     const cur = (up.meta && up.meta.current) || {};
     const modeLbl = cur.install_mode === "git" ? "Git 源码模式" : "发行版模式";
     const shaTxt = cur.commit_short ? ` · ${cur.commit_short}` : "";
-    verEl.innerHTML = `<span class="badge badge-cyan">v${_e(cur.version || "1.0.0")}${_e(shaTxt)}</span><span class="badge">${modeLbl}</span>`;
+    verEl.innerHTML = `<span class="badge badge-cyan">v${_e(cur.version || "1.1.2")}${_e(shaTxt)}</span><span class="badge">${modeLbl}</span>`;
 
     const chk = up.latestCheck;
     if (relLink) {
@@ -462,19 +462,38 @@
     } catch { }
   };
 
+  async function _persistUpdateRepoIfChanged() {
+    const repoInp = document.getElementById("setUpdateRepo");
+    const repo = (repoInp ? repoInp.value : "").trim();
+    const savedRepo = String(
+      (up.meta && up.meta.repo)
+      || (window.state && window.state.settings && window.state.settings.update_repo)
+      || ""
+    ).trim();
+    if (repo && repo !== savedRepo) {
+      await api("/api/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ update_repo: repo }),
+      });
+      if (up.meta) up.meta.repo = repo;
+      if (window.state && window.state.settings) window.state.settings.update_repo = repo;
+    }
+    return repo;
+  }
+
   window.downloadOrUpdateVoicePackFromSettings = async () => {
     if (up.vpBusy || up.vpImporting) return;
     up.vpBusy = true;
     _renderVoicePackCard();
     try {
-      const repo = (document.getElementById("setUpdateRepo")?.value || "").trim();
+      await _persistUpdateRepoIfChanged();
       const vp = up.voicePack || {};
       const isCompleteInstalled = Boolean(vp.installed && vp.complete);
       const payload = {
         prefer_local: !isCompleteInstalled,
         force_remote: isCompleteInstalled,
         skip_if_up_to_date: isCompleteInstalled,
-        repo,
       };
       const res = await api("/api/rinne/voice-pack/install-static", {
         method: "POST",
@@ -549,7 +568,7 @@
         window.checkAppUpdates(false, true);
       }
     } catch {
-      up.meta = up.meta || { current: { version: "1.0.0", install_mode: "release" } };
+      up.meta = up.meta || { current: { version: "1.1.2", install_mode: "release" } };
       _renderCard();
     }
   };
@@ -595,6 +614,7 @@
     const btn = document.getElementById("btnApplyUpdate");
     if (btn) btn.disabled = true;
     try {
+      await _persistUpdateRepoIfChanged();
       const res = await api("/api/system/apply-update", { method: "POST" });
       if (res && res.task && typeof attachSubmittedTask === "function") {
         if (attachSubmittedTask(res.task, true) && typeof toast === "function") {
@@ -614,20 +634,26 @@
     }
   };
 
-  window.restartAppBackendNow = async () => {
+  window.restartAppBackendNow = async (opts = {}) => {
+    const elevate = Boolean(opts && opts.elevate);
     if (up.restarting) return;
     up.restarting = true;
-    const btn = document.getElementById("btnRestartBackend");
+    const btn = (opts && opts.triggerBtn) || document.getElementById("btnRestartBackend");
     const oldTxt = btn ? btn.textContent : "";
-    if (btn) { btn.disabled = true; btn.textContent = "正在重启..."; }
+    if (btn) { btn.disabled = true; btn.textContent = elevate ? "等待系统授权..." : "正在重启..."; }
     try {
       let prevBootId = "";
       try {
         const curSt = await fetch("/api/status", { cache: "no-store" }).then((r) => (r.ok ? r.json() : null));
         if (curSt && curSt.boot_id) prevBootId = String(curSt.boot_id);
       } catch { }
-      await api("/api/system/restart", { method: "POST" });
-      if (typeof toast === "function") toast("后台服务正在重启，等待自动重连...");
+      if (elevate && typeof toast === "function") {
+        toast("请在 Windows 弹窗中点击「是」授权管理员启动（仅用于只读连接国服 WeGame 大厅，绝不注入游戏）");
+      }
+      await api(elevate ? "/api/system/restart?elevate=true" : "/api/system/restart", { method: "POST" });
+      if (typeof toast === "function") {
+        toast(elevate ? "管理员授权成功，正在无缝重连后台服务..." : "后台服务正在重启，等待自动重连...");
+      }
       // Wait for old server to drop OR new server boot_id to appear, then reload UI cleanly
       const start = Date.now();
       let sawDrop = false;
@@ -652,7 +678,7 @@
       }
       if (typeof toast === "function") toast("服务重启耗时较长，请稍后手动刷新页面", true);
     } catch (e) {
-      if (typeof toast === "function") toast("重启失败：" + e.message, true);
+      if (typeof toast === "function") toast((elevate ? "" : "重启失败：") + e.message, true);
     } finally {
       up.restarting = false;
       if (btn) { btn.disabled = false; btn.textContent = oldTxt || "🔄 重启后台服务"; }
@@ -775,11 +801,11 @@
     const btn = document.getElementById("btnRollbackVersion");
     if (btn) btn.disabled = true;
     try {
-      const repo = (document.getElementById("setUpdateRepo")?.value || "").trim();
+      await _persistUpdateRepoIfChanged();
       const res = await api("/api/system/rollback", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ target_tag: item.tag_name, download_url: item.download_url || "", repo }),
+        body: JSON.stringify({ target_tag: item.tag_name, download_url: item.download_url || "" }),
       });
       if (res && res.task && typeof attachSubmittedTask === "function") {
         if (attachSubmittedTask(res.task, true) && typeof toast === "function") {

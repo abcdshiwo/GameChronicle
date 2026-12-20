@@ -8,16 +8,20 @@ Zero copyrighted full-length audio piracy:
 from __future__ import annotations
 
 import html as _html_lib
+import ipaddress
 import json
 import os
 import re
 import secrets
+import socket
 import threading
 import time
 import urllib.parse
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 import httpx
 
@@ -32,9 +36,36 @@ _ALLOWED_AUDIO_HOST_SUFFIXES = (
     ".deezer.com",
 )
 
+_ALLOWED_AUDIO_MIMES = frozenset(
+    {
+        "audio/mpeg",
+        "audio/mp4",
+        "audio/aac",
+        "audio/ogg",
+        "audio/wav",
+        "audio/flac",
+        "audio/webm",
+    }
+)
+
+_AUDIO_MIME_ALIASES = {
+    "audio/x-m4p": "audio/mp4",
+    "audio/x-m4a": "audio/mp4",
+    "audio/m4a": "audio/mp4",
+    "audio/mp3": "audio/mpeg",
+    "audio/x-mpeg": "audio/mpeg",
+    "audio/x-wav": "audio/wav",
+    "audio/wave": "audio/wav",
+}
+
 _ALLOWED_MIDI_HOSTS = (
     "www.vgmusic.com",
     "vgmusic.com",
+    "freemidi.org",
+    "www.freemidi.org",
+)
+
+_ALLOWED_FREEMIDI_HOSTS = (
     "freemidi.org",
     "www.freemidi.org",
 )
@@ -60,16 +91,115 @@ def _normalize_proxy_url(raw: Any) -> str | None:
     return p
 
 
-def _client(timeout: float = 10.0) -> httpx.Client:
+def _client(timeout: float = 10.0, follow_redirects: bool = True) -> httpx.Client:
     proxy = _normalize_proxy_url(db.get_all_settings().get("ai_proxy"))
     kw: dict[str, Any] = {
         "timeout": timeout,
-        "follow_redirects": True,
+        "follow_redirects": follow_redirects,
         "headers": {"User-Agent": _UA},
     }
     if proxy:
         kw["proxy"] = proxy
     return httpx.Client(**kw)
+
+
+_TUN_FAKE_IP_NET = ipaddress.IPv4Network("198.18.0.0/15")
+
+
+def _is_public_ip(ip_str: str, *, allow_tun_fake_ip: bool = False) -> bool:
+    try:
+        addr = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return False
+    if allow_tun_fake_ip and isinstance(addr, ipaddress.IPv4Address) and addr in _TUN_FAKE_IP_NET:
+        return True
+    return not (
+        addr.is_private
+        or addr.is_loopback
+        or addr.is_link_local
+        or addr.is_multicast
+        or addr.is_reserved
+        or addr.is_unspecified
+    )
+
+
+def _is_public_host(host: str, *, allow_dns_fail_with_proxy: bool = False) -> bool:
+    h = (host or "").strip().lower().rstrip(".")
+    if not h or h == "localhost" or h.endswith(".localhost") or h.endswith(".local"):
+        return False
+    try:
+        ipaddress.ip_address(h)
+        # Never allow raw IP literals in Fake-IP or private ranges
+        return _is_public_ip(h, allow_tun_fake_ip=False)
+    except ValueError:
+        pass
+    # When an explicit HTTP proxy is configured, the proxy resolves DNS remotely; domain allowlist still applies.
+    if allow_dns_fail_with_proxy:
+        return True
+    try:
+        infos = socket.getaddrinfo(h, None, proto=socket.IPPROTO_TCP)
+    except OSError:
+        return False
+    if not infos:
+        return False
+    for info in infos:
+        sockaddr = info[4]
+        ip_s = str(sockaddr[0]) if sockaddr else ""
+        # Allow RFC 2544 198.18.0.0/15 TUN Fake-IPs (Clash/Mihomo/sing-box) for whitelisted domain names
+        if not ip_s or not _is_public_ip(ip_s, allow_tun_fake_ip=True):
+            return False
+    return True
+
+
+def _is_allowed_audio_host(host: str) -> bool:
+    h = (host or "").strip().lower().rstrip(".")
+    return bool(h) and any(h.endswith(suf) for suf in _ALLOWED_AUDIO_HOST_SUFFIXES)
+
+
+def _is_allowed_midi_host(host: str) -> bool:
+    h = (host or "").strip().lower().rstrip(".")
+    return h in _ALLOWED_MIDI_HOSTS
+
+
+def _is_allowed_freemidi_host(host: str) -> bool:
+    h = (host or "").strip().lower().rstrip(".")
+    return h in _ALLOWED_FREEMIDI_HOSTS
+
+
+@contextmanager
+def _stream_get_validated(
+    cli: httpx.Client,
+    url: str,
+    host_validator: Callable[[str], bool],
+    headers: dict[str, str] | None = None,
+    max_hops: int = 5,
+) -> Iterator[httpx.Response]:
+    """Perform a streamed GET with manual redirect validation to prevent open-redirect SSRF."""
+    has_proxy = bool(_normalize_proxy_url(db.get_all_settings().get("ai_proxy")))
+    cur_url = (url or "").strip()
+    cur_headers = dict(headers or {})
+    for hop in range(max_hops + 1):
+        parsed = urllib.parse.urlparse(cur_url)
+        host = (parsed.hostname or "").lower()
+        if parsed.scheme not in ("http", "https") or not host_validator(host):
+            raise ValueError("目标域名不在允许的白名单中")
+        if not _is_public_host(host, allow_dns_fail_with_proxy=has_proxy):
+            raise ValueError("拒绝访问非公网目标地址")
+        with cli.stream("GET", cur_url, headers=cur_headers) as r:
+            if r.status_code in (301, 302, 303, 307, 308):
+                loc = (r.headers.get("location") or "").strip()
+                if not loc or hop >= max_hops:
+                    raise RuntimeError("重定向次数过多或地址无效")
+                next_url = urllib.parse.urljoin(cur_url, loc)
+                next_host = (urllib.parse.urlparse(next_url).hostname or "").lower()
+                if next_host != host:
+                    cur_headers.pop("Referer", None)
+                cur_url = next_url
+                continue
+            r.raise_for_status()
+            yield r
+            return
+    raise RuntimeError("重定向次数过多")
 
 
 def _read_stream_capped(resp: httpx.Response, max_bytes: int, err_msg: str) -> bytes:
@@ -221,14 +351,14 @@ def fetch_audio_preview_bytes(url: str) -> tuple[bytes, str]:
     raw_url = (url or "").strip()
     parsed = urllib.parse.urlparse(raw_url)
     host = (parsed.hostname or "").lower()
-    if parsed.scheme not in ("http", "https") or not any(host.endswith(suf) for suf in _ALLOWED_AUDIO_HOST_SUFFIXES):
+    if parsed.scheme not in ("http", "https") or not _is_allowed_audio_host(host):
         raise ValueError("不支持的音频源域名")
-    with _client(timeout=20.0) as cli:
-        with cli.stream("GET", raw_url) as r:
-            r.raise_for_status()
-            ct = (r.headers.get("content-type") or "audio/mp4").split(";", 1)[0].strip()
-            if ct == "audio/x-m4p":
-                ct = "audio/mp4"
+    with _client(timeout=20.0, follow_redirects=False) as cli:
+        with _stream_get_validated(cli, raw_url, _is_allowed_audio_host) as r:
+            raw_ct = (r.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+            ct = _AUDIO_MIME_ALIASES.get(raw_ct, raw_ct)
+            if ct not in _ALLOWED_AUDIO_MIMES:
+                raise ValueError(f"不支持的音频内容类型: {raw_ct or 'unknown'}")
             data = _read_stream_capped(r, 15 * 1024 * 1024, "音频文件大小异常")
             if len(data) < 4096:
                 raise RuntimeError("音频文件大小异常")
@@ -241,6 +371,8 @@ def fetch_audio_preview_bytes(url: str) -> tuple[bytes, str]:
 _VGMUSIC_LOCK = threading.Lock()
 _VGMUSIC_MEM: list[dict[str, str]] | None = None
 _VGMUSIC_MEM_TS: float = 0.0
+_VGMUSIC_FAIL_TS: float = 0.0
+_VGMUSIC_FAIL_COOLDOWN_SEC: float = 60.0
 
 
 def _parse_vgmusic_page(platform_tag: str, base_url: str, html_text: str) -> list[dict[str, str]]:
@@ -276,14 +408,18 @@ def _parse_vgmusic_page(platform_tag: str, base_url: str, html_text: str) -> lis
 
 def _load_vgmusic_index() -> list[dict[str, str]]:
     """Load & locally cache full-length Game OST MIDI catalog from VGMusic (7-day TTL)."""
-    global _VGMUSIC_MEM, _VGMUSIC_MEM_TS
+    global _VGMUSIC_MEM, _VGMUSIC_MEM_TS, _VGMUSIC_FAIL_TS
     now_ts = time.time()
     if _VGMUSIC_MEM is not None and (now_ts - _VGMUSIC_MEM_TS) < 7 * 86400:
         return _VGMUSIC_MEM
+    if _VGMUSIC_FAIL_TS > 0 and (now_ts - _VGMUSIC_FAIL_TS) < _VGMUSIC_FAIL_COOLDOWN_SEC:
+        return []
     with _VGMUSIC_LOCK:
         now_ts = time.time()
         if _VGMUSIC_MEM is not None and (now_ts - _VGMUSIC_MEM_TS) < 7 * 86400:
             return _VGMUSIC_MEM
+        if _VGMUSIC_FAIL_TS > 0 and (now_ts - _VGMUSIC_FAIL_TS) < _VGMUSIC_FAIL_COOLDOWN_SEC:
+            return []
         if _VGMUSIC_CACHE_PATH.exists():
             try:
                 cached = json.loads(_VGMUSIC_CACHE_PATH.read_text(encoding="utf-8"))
@@ -291,6 +427,7 @@ def _load_vgmusic_index() -> list[dict[str, str]]:
                 if cached.get("v") == 2 and now_ts - cached_ts < 7 * 86400 and cached.get("items"):
                     _VGMUSIC_MEM = cached["items"]
                     _VGMUSIC_MEM_TS = cached_ts
+                    _VGMUSIC_FAIL_TS = 0.0
                     return _VGMUSIC_MEM
             except Exception:
                 pass
@@ -298,10 +435,12 @@ def _load_vgmusic_index() -> list[dict[str, str]]:
         def _fetch_one(pair: tuple[str, str]) -> list[dict[str, str]]:
             tag, url = pair
             try:
-                with _client(timeout=12.0) as cli:
-                    r = cli.get(url)
-                    if r.status_code == 200 and len(r.text) > 5000:
-                        return _parse_vgmusic_page(tag, url, r.text)
+                with _client(timeout=12.0, follow_redirects=False) as cli:
+                    with _stream_get_validated(cli, url, _is_allowed_midi_host) as r:
+                        raw = _read_stream_capped(r, 8 * 1024 * 1024, "VGMusic 索引页面过大")
+                        text = raw.decode("utf-8", errors="replace")
+                        if len(text) > 5000:
+                            return _parse_vgmusic_page(tag, url, text)
             except Exception:
                 pass
             return []
@@ -314,6 +453,7 @@ def _load_vgmusic_index() -> list[dict[str, str]]:
         if all_items:
             _VGMUSIC_MEM = all_items
             _VGMUSIC_MEM_TS = time.time()
+            _VGMUSIC_FAIL_TS = 0.0
             tmp_path: Path | None = None
             try:
                 _VGMUSIC_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -332,6 +472,8 @@ def _load_vgmusic_index() -> list[dict[str, str]]:
                         tmp_path.unlink()
                     except Exception:
                         pass
+        else:
+            _VGMUSIC_FAIL_TS = time.time()
         return all_items
 
 
@@ -362,14 +504,16 @@ def _search_freemidi(query: str, limit: int = 8) -> list[dict[str, str]]:
     out: list[dict[str, str]] = []
     seen: set[str] = set()
     try:
-        with _client(timeout=9.0) as cli:
-            r = cli.get("https://freemidi.org/search", params={"q": query})
-            if r.status_code != 200:
-                return out
-            out.extend(_extract_freemidi_downloads(r.text, seen, limit))
+        with _client(timeout=9.0, follow_redirects=False) as cli:
+            search_url = "https://freemidi.org/search?" + urllib.parse.urlencode({"q": query})
+            with _stream_get_validated(cli, search_url, _is_allowed_freemidi_host) as r:
+                search_html = _read_stream_capped(r, 2 * 1024 * 1024, "FreeMidi 页面过大").decode(
+                    "utf-8", errors="replace"
+                )
+            out.extend(_extract_freemidi_downloads(search_html, seen, limit))
             # If user searched an artist name (e.g. "Coldplay", "Queen"), follow the matched artist page
             if len(out) < limit:
-                artist_links = re.findall(r'href=["\']?(/?artist-\d+-[^"\'\s>]+)', r.text, re.I)
+                artist_links = re.findall(r'href=["\']?(/?artist-\d+-[^"\'\s>]+)', search_html, re.I)
                 visited: set[str] = set()
                 for al in artist_links:
                     apath = "/" + al.lstrip("/")
@@ -377,9 +521,13 @@ def _search_freemidi(query: str, limit: int = 8) -> list[dict[str, str]]:
                         continue
                     visited.add(apath)
                     try:
-                        ra = cli.get("https://freemidi.org" + apath)
-                        if ra.status_code == 200:
-                            out.extend(_extract_freemidi_downloads(ra.text, seen, limit - len(out)))
+                        with _stream_get_validated(
+                            cli, "https://freemidi.org" + apath, _is_allowed_freemidi_host
+                        ) as ra:
+                            artist_html = _read_stream_capped(
+                                ra, 2 * 1024 * 1024, "FreeMidi 艺人页过大"
+                            ).decode("utf-8", errors="replace")
+                            out.extend(_extract_freemidi_downloads(artist_html, seen, limit - len(out)))
                     except Exception:
                         pass
                     if len(out) >= limit or len(visited) >= 2:
@@ -431,7 +579,19 @@ def search_midi_scores(query: str, limit: int = 16) -> list[dict[str, Any]]:
         if zh in ql:
             terms.extend(alts)
 
-    vgm_items = _load_vgmusic_index()
+    fm_q = terms[1] if (len(terms) > 1 and not ql.isascii()) else q
+    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="gc-midi") as ex:
+        fut_vgm = ex.submit(_load_vgmusic_index)
+        fut_fm = ex.submit(_search_freemidi, fm_q, 6)
+        try:
+            vgm_items = fut_vgm.result() or []
+        except Exception:
+            vgm_items = []
+        try:
+            fm_items = fut_fm.result() or []
+        except Exception:
+            fm_items = []
+
     term_tokens: list[tuple[str, list[str]]] = [
         (t, toks)
         for t in terms
@@ -458,9 +618,8 @@ def search_midi_scores(query: str, limit: int = 16) -> list[dict[str, Any]]:
             seen_urls.add(it["url"])
             results.append(it)
 
-    # Also query FreeMidi in English/romaji for pop/rock/anime MIDIs
-    fm_q = terms[1] if (len(terms) > 1 and not ql.isascii()) else q
-    for it in _search_freemidi(fm_q, limit=6):
+    # Also merge FreeMidi results (pop/rock/anime MIDIs)
+    for it in fm_items:
         if it["url"] not in seen_urls:
             seen_urls.add(it["url"])
             results.append(it)
@@ -473,28 +632,28 @@ def fetch_midi_bytes(url: str) -> bytes:
     raw_url = (url or "").strip()
     parsed = urllib.parse.urlparse(raw_url)
     host = (parsed.hostname or "").lower()
-    if parsed.scheme not in ("http", "https") or host not in _ALLOWED_MIDI_HOSTS:
+    if parsed.scheme not in ("http", "https") or not _is_allowed_midi_host(host):
         raise ValueError("不支持的 MIDI 曲谱域名")
     headers = {"User-Agent": _UA}
     # FreeMidi requires Referer pointing to its own whitelisted song page (validate to prevent SSRF!)
     qs = urllib.parse.parse_qs(parsed.query)
-    if "freemidi.org" in host and qs.get("ref"):
+    if _is_allowed_freemidi_host(host) and qs.get("ref"):
         ref_url = qs["ref"][0].strip()
         ref_parsed = urllib.parse.urlparse(ref_url)
         ref_host = (ref_parsed.hostname or "").lower()
         raw_url = urllib.parse.urlunparse(parsed._replace(query=""))
-        if ref_parsed.scheme in ("http", "https") and ref_host in _ALLOWED_MIDI_HOSTS:
+        if ref_parsed.scheme in ("http", "https") and _is_allowed_freemidi_host(ref_host):
             headers["Referer"] = ref_url
 
-    with _client(timeout=18.0) as cli:
-        if "freemidi.org" in host and headers.get("Referer"):
-            # Prime session cookie cleanly on the whitelisted song page first
+    with _client(timeout=18.0, follow_redirects=False) as cli:
+        if _is_allowed_freemidi_host(host) and headers.get("Referer"):
+            # Prime session cookie cleanly on the whitelisted FreeMidi song page first (capped at 512 KB)
             try:
-                cli.get(headers["Referer"])
+                with _stream_get_validated(cli, headers["Referer"], _is_allowed_freemidi_host) as pr:
+                    _read_stream_capped(pr, 512 * 1024, "FreeMidi 预热页过大")
             except Exception:
                 pass
-        with cli.stream("GET", raw_url, headers=headers) as r:
-            r.raise_for_status()
+        with _stream_get_validated(cli, raw_url, _is_allowed_midi_host, headers=headers) as r:
             data = _read_stream_capped(r, 4 * 1024 * 1024, "MIDI 文件过大")
             if len(data) < 32 or data[:4] != b"MThd":
                 raise RuntimeError("返回的文件不是有效的标准 MIDI 曲谱")

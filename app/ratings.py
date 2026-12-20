@@ -1683,6 +1683,7 @@ def _ai_enrich(
     want_fill: bool,
     settings: dict[str, Any] | None = None,
     cancel_event: Any = None,
+    allow_web_search: bool = True,
 ) -> dict[str, Any]:
     from app import ai_service
 
@@ -1693,9 +1694,8 @@ def _ai_enrich(
         cfg = ai_service._resolve_provider(settings, tier="writer")
     if cfg.get("requires_key", True) and not cfg.get("api_key"):
         return {}
-    fast_cfg = dict(cfg)
-    if fast_cfg.get("provider") == "gemini" and str(fast_cfg.get("thinking_level") or "").upper() not in ("MINIMAL", "LOW"):
-        fast_cfg["thinking_level"] = "LOW"
+    fast_cfg = ai_service.cap_batch_thinking(cfg, "LOW" if allow_web_search else "MINIMAL")
+    eff_search = bool(want_fill and allow_web_search)
     have = _format_have_summary(found)
     plat = f"{game.get('platform')}{('/' + game['sub_platform']) if game.get('sub_platform') else ''}"
     cur_en = str(game.get("en_name") or "").strip()
@@ -1738,8 +1738,8 @@ def _ai_enrich(
             [{"type": "text", "text": prompt}],
             expect_json=True,
             temperature=0.2,
-            use_google_search=bool(want_fill),
-            search_query=f"{game.get('name', '')} Metacritic OpenCritic IGN Famitsu score" if want_fill else "",
+            use_google_search=eff_search,
+            search_query=f"{game.get('name', '')} Metacritic OpenCritic IGN Famitsu score" if eff_search else "",
             cancel_event=cancel_event,
         )
         return ai_service._extract_json(res.get("text") or "") or {}
@@ -2136,8 +2136,9 @@ def _ai_enrich_batch(
     batch: list[dict[str, Any]],
     settings: dict[str, Any],
     cancel_event: Any = None,
+    use_web_search: bool | None = None,
 ) -> dict[int, dict[str, Any]]:
-    """Fast batched AI rating/alias enrichment (10 games per LLM call) matching `_ai_enrich`'s exact schema & rules."""
+    """Fast batched AI rating/alias enrichment (12 games/call in cost-saving mode, 5/call when live web search is enabled)."""
     from app import ai_service
 
     cfg = ai_service._resolve_provider(settings, tier="vision")
@@ -2145,11 +2146,16 @@ def _ai_enrich_batch(
         cfg = ai_service._resolve_provider(settings, tier="writer")
     if cfg.get("requires_key", True) and not cfg.get("api_key"):
         return {}
-    fast_cfg = dict(cfg)
-    if fast_cfg.get("provider") == "gemini" and str(fast_cfg.get("thinking_level") or "").upper() not in ("MINIMAL", "LOW"):
-        fast_cfg["thinking_level"] = "LOW"
+    eff_batch_search = bool(
+        settings.get("ai_batch_web_search", False) if use_web_search is None else use_web_search
+    )
+    fast_cfg = ai_service.cap_batch_thinking(cfg, "MINIMAL")
 
-    use_search = bool(ai_service.provider_supports_native_search(fast_cfg) and any(g.get("_want_fill", True) for g in batch))
+    use_search = bool(
+        eff_batch_search
+        and ai_service.provider_supports_native_search(fast_cfg)
+        and any(g.get("_want_fill", True) for g in batch)
+    )
     lines = [
         f"- id={g['id']} | 《{g['name']}》"
         + (f" | 英文名:{g.get('en_name')}" if g.get("en_name") else "")
@@ -2218,6 +2224,7 @@ def batch_refresh(
     workers: int = 12,
     include_untagged: bool = False,
     ai_only: bool = False,
+    batch_web_search: bool | None = None,
 ) -> dict[str, Any]:
     """Two-stage high-throughput batch refresh aligned 100% with `refresh_game_ratings` (Game Detail):
     Stage 1: Pure public APIs at full concurrency (12-way, zero AI stalls).
@@ -2385,24 +2392,31 @@ def batch_refresh(
             finally:
                 ex.shutdown(wait=(abort_exc is None), cancel_futures=(abort_exc is not None))
 
-        # -------- Stage 2: Batched AI Enrichment (5 games/call with Gemini web search, fallback for omitted items) --------
+        # -------- Stage 2: Batched AI Enrichment (12 games/call in cost-saving mode; 5/call when live batch search is enabled) --------
         if abort_exc is None and use_ai and need_ai_list:
             from app import ai_service as _ais
             _rcfg = _ais._resolve_provider(settings, tier="vision")
             if _rcfg.get("requires_key", True) and not _rcfg.get("api_key"):
                 _rcfg = _ais._resolve_provider(settings, tier="writer")
-            # Smaller batch when Gemini Google Search Grounding is active so every game gets genuine live web lookup!
-            chunk_size = 5 if _rcfg.get("provider") == "gemini" else 10
+            eff_batch_search = bool(
+                settings.get("ai_batch_web_search", False) if batch_web_search is None else batch_web_search
+            )
+            # Only shrink batches to 5 when paid live web search is explicitly requested; otherwise pack 12/call (2.4x fewer calls!)
+            chunk_size = 5 if (eff_batch_search and _rcfg.get("provider") == "gemini") else 12
             chunks = [need_ai_list[i : i + chunk_size] for i in range(0, len(need_ai_list), chunk_size)]
             ai_workers = max(1, min(8, eff_workers, len(chunks)))
+            mode_tag = "联网搜索" if eff_batch_search else "省钱模式"
             if progress_cb:
-                progress_cb(stage1_split, f"AI 批量补全 ({ai_workers}路并发)：共 {len(need_ai_list)} 款待补全游戏，分 {len(chunks)} 批...")
+                progress_cb(
+                    stage1_split,
+                    f"AI 批量补全（{mode_tag} · {ai_workers}路并发）：共 {len(need_ai_list)} 款待补全游戏，分 {len(chunks)} 批...",
+                )
 
             def _stage2_chunk(batch: list[dict[str, Any]]) -> list[int]:
                 if cancel_event and cancel_event.is_set():
                     return []
                 cli = _get_cli()
-                ai_map = _ai_enrich_batch(batch, settings, cancel_event=cancel_event)
+                ai_map = _ai_enrich_batch(batch, settings, cancel_event=cancel_event, use_web_search=eff_batch_search)
                 batch_had_any = bool(ai_map)
                 hit_ids: list[int] = []
                 for g_item in batch:
@@ -2412,13 +2426,14 @@ def batch_refresh(
                     existing = {r["source"]: r for r in db.list_game_ratings(gid)}
                     ai = ai_map.get(gid)
                     if not ai and batch_had_any:
-                        # Fallback to single-game grounded lookup ONLY when batch partially succeeded and omitted this item
+                        # Fallback to single-game lookup ONLY when batch partially succeeded and omitted this item
                         ai = _ai_enrich(
                             g_item,
                             existing,
                             want_fill=bool(g_item.get("_want_fill", True)),
                             settings=settings,
                             cancel_event=cancel_event,
+                            allow_web_search=eff_batch_search,
                         )
                     if not ai:
                         continue

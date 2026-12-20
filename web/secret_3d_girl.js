@@ -6,14 +6,71 @@
    - Page-refresh open/size/widget persistence & Settings enable/disable sync
    - Cinema-grade multi-act Winter-Window Awakening sequence + Hidden UR Achievement
    ============================================================================ */
-import * as THREE from "three";
-import { GLTFLoader } from "/static/vendor/GLTFLoader.js";
-import {
-  VRMLoaderPlugin,
-  VRMUtils,
-  VRMSpringBoneCollider,
-  VRMSpringBoneColliderShapeSphere,
-} from "@pixiv/three-vrm";
+// Lazy-loaded on demand when the user actually opens the Snow Window / loads a custom VRM or GLB!
+// Keeps Three.js (671 KB) + GLTFLoader (107 KB) + three-vrm (143 KB) out of initial page load & memory.
+let THREE = null;
+let GLTFLoader = null;
+let VRMLoaderPlugin = null;
+let VRMUtils = null;
+let VRMSpringBoneCollider = null;
+let VRMSpringBoneColliderShapeSphere = null;
+let _threeLoadPromise = null;
+let _vrmLoadPromise = null;
+
+function _initThreeScratch() {
+  if (!THREE || vrmHeadWorld) return;
+  vrmHeadWorld = new THREE.Vector3(0, 1.44, 0);
+  vrmChestWorld = new THREE.Vector3(0, 1.25, 0);
+  vrmRaycaster = new THREE.Raycaster();
+  vrmPointerPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
+  _vrmProjVec = new THREE.Vector3();
+  _vrmRayNdc = new THREE.Vector2();
+  _vrmRayHit = new THREE.Vector3();
+  vrmColliderTarget = new THREE.Vector3(0, -10, 0);
+  vrmColliderPos = new THREE.Vector3(0, -10, 0);
+  vrmHairWind = new THREE.Vector3(0, 0, 0);
+  _VRM_Z_AXIS = new THREE.Vector3(0, 0, 1);
+}
+
+async function ensureThreeLoaded() {
+  if (THREE) return true;
+  if (!_threeLoadPromise) {
+    _threeLoadPromise = import("three").then((mod) => {
+      THREE = mod;
+      _initThreeScratch();
+      return true;
+    }).catch((err) => {
+      _threeLoadPromise = null;
+      if (typeof window.toast === "function") window.toast("雪窗 3D 引擎加载失败：" + (err && err.message ? err.message : err), true);
+      return false;
+    });
+  }
+  return _threeLoadPromise;
+}
+
+async function ensureVrmLoadersLoaded() {
+  const ok = await ensureThreeLoaded();
+  if (!ok) return false;
+  if (GLTFLoader && VRMLoaderPlugin) return true;
+  if (!_vrmLoadPromise) {
+    _vrmLoadPromise = Promise.all([
+      import("/static/vendor/GLTFLoader.js"),
+      import("@pixiv/three-vrm"),
+    ]).then(([gltfMod, vrmMod]) => {
+      GLTFLoader = gltfMod.GLTFLoader;
+      VRMLoaderPlugin = vrmMod.VRMLoaderPlugin;
+      VRMUtils = vrmMod.VRMUtils;
+      VRMSpringBoneCollider = vrmMod.VRMSpringBoneCollider;
+      VRMSpringBoneColliderShapeSphere = vrmMod.VRMSpringBoneColliderShapeSphere;
+      return true;
+    }).catch((err) => {
+      _vrmLoadPromise = null;
+      if (typeof window.toast === "function") window.toast("VRM/GLB 加载器载入失败：" + (err && err.message ? err.message : err), true);
+      return false;
+    });
+  }
+  return _vrmLoadPromise;
+}
 
 const S3D_OPEN_KEY = "gc_secret_3d_open_v1";
 const S3D_LARGE_KEY = "gc_secret_3d_large_v1";
@@ -137,6 +194,17 @@ class Spring {
   }
   impulse(v) { this.vel += v; }
   step(dt) {
+    // Sub-step when adaptive idle FPS runs at ~26fps (dt ~0.038s) so stiff eye springs stay rock-solid
+    if (dt > 0.024) {
+      const h = dt * 0.5;
+      let f = (this.target - this.val) * this.stiffness - this.vel * this.damping;
+      this.vel += f * h;
+      this.val += this.vel * h;
+      f = (this.target - this.val) * this.stiffness - this.vel * this.damping;
+      this.vel += f * h;
+      this.val += this.vel * h;
+      return this.val;
+    }
     const f = (this.target - this.val) * this.stiffness - this.vel * this.damping;
     this.vel += f * dt;
     this.val += this.vel * dt;
@@ -205,23 +273,23 @@ let vrmBgMesh = null;
 let vrmMouseCollider = null;
 let vrmMouseColliderShape = null;
 let vrmHairJoints = [];
-let vrmHeadWorld = new THREE.Vector3(0, 1.44, 0);
-let vrmChestWorld = new THREE.Vector3(0, 1.25, 0);
+let vrmHeadWorld = null;
+let vrmChestWorld = null;
 let vrmCameraTargetY = 1.36;
 let vrmLightHemi = null;
 let vrmLightKey = null;
 let vrmLightRim = null;
-const vrmRaycaster = new THREE.Raycaster();
-const vrmPointerPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
-const _vrmProjVec = new THREE.Vector3();
-const _vrmRayNdc = new THREE.Vector2();
-const _vrmRayHit = new THREE.Vector3();
+let vrmRaycaster = null;
+let vrmPointerPlane = null;
+let _vrmProjVec = null;
+let _vrmRayNdc = null;
+let _vrmRayHit = null;
 let vrmPointerHovering = false;
 let vrmPointerScreen = { ux: 0.5, uy: 0.5 };
-const vrmColliderTarget = new THREE.Vector3(0, -10, 0);
-const vrmColliderPos = new THREE.Vector3(0, -10, 0);
+let vrmColliderTarget = null;
+let vrmColliderPos = null;
 let vrmColliderRadiusCur = 0.0;
-const vrmHairWind = new THREE.Vector3(0, 0, 0);
+let vrmHairWind = null;
 const vrmExprWeights = { happy: 0, relaxed: 0, surprised: 0, angry: 0, sad: 0 };
 const vrmExprKeyMap = { happy: "happy", relaxed: "relaxed", surprised: "surprised", angry: "angry", sad: "sad" };
 const vrmVisWeights = { aa: 0, ih: 0, ou: 0, ee: 0, oh: 0 };
@@ -233,7 +301,7 @@ const spVrmSpineX = new Spring(0, 52, 13.8);
 
 // Hoisted module-level constants/scratch buffers (zero per-frame RAF GC allocations!)
 const _VRM_HAIR_ZONES = new Set(["headpat", "bangs", "side_hair_l", "side_hair_r", "braid", "ear", "cheek"]);
-const _VRM_Z_AXIS = new THREE.Vector3(0, 0, 1);
+let _VRM_Z_AXIS = null;
 const _VRM_VISEME_KEYS = ["aa", "ih", "ou", "ee", "oh"];
 const _VRM_EXPR_KEYS = ["happy", "relaxed", "surprised", "angry", "sad"];
 const _bangMidScratch = [0, 0, 0, 0, 0];
@@ -611,11 +679,11 @@ function detectVrmHitZone(ux, uy) {
   if (Math.abs(dx) < 1.12 && dy >= -1.28 && dy < -0.44) return "headpat";
   // Front bangs across forehead
   if (Math.abs(dx) < 0.68 && dy >= -0.44 && dy < -0.02) return "bangs";
+  // Ears (check before side hair so ear zone isn't shadowed by side_hair_l / side_hair_r)
+  if (Math.abs(dx) >= 0.54 && Math.abs(dx) <= 0.84 && dy >= 0.00 && dy < 0.36) return "ear";
   // Left / right chin-length side hair locks
   if (dx >= -1.35 && dx < -0.58 && dy >= -0.55 && dy < 1.05) return "side_hair_l";
   if (dx > 0.58 && dx <= 1.35 && dy >= -0.55 && dy < 1.05) return "side_hair_r";
-  // Ears
-  if (Math.abs(dx) >= 0.54 && Math.abs(dx) <= 0.84 && dy >= 0.00 && dy < 0.36) return "ear";
   // Eyes
   if (Math.abs(dx) < 0.56 && dy >= -0.04 && dy < 0.22) return "eyes";
   // Nose
@@ -1312,7 +1380,9 @@ function _configureStageForMode(mode) {
   }
 }
 
-function initThreeStage() {
+async function initThreeStage() {
+  if (isInitialized || !stageEl) return;
+  if (!(await ensureThreeLoaded())) return;
   if (isInitialized || !stageEl) return;
 
   try {
@@ -1446,7 +1516,7 @@ function clearActiveModels() {
   if (currentVrm) {
     if (currentVrm.lookAt) currentVrm.lookAt.target = null;
     if (scene) scene.remove(currentVrm.scene);
-    try { VRMUtils.deepDispose(currentVrm.scene); } catch { }
+    try { if (VRMUtils) VRMUtils.deepDispose(currentVrm.scene); } catch { }
     currentVrm = null;
   }
   if (currentGlb) {
@@ -1457,6 +1527,7 @@ function clearActiveModels() {
 }
 
 function loadBuiltinCharacter() {
+  if (!scene || !camera) return false;
   modelLoadSeq++;
   clearActiveModels();
   activeMode = "builtin";
@@ -1467,6 +1538,7 @@ function loadBuiltinCharacter() {
   camera.position.set(0, 0.0, 3.92);
   camera.lookAt(0, 0.0, 0);
   updateHeaderTitle("凛音");
+  return true;
 }
 
 function _applyGracefulVrmRestPose(hum) {
@@ -1598,8 +1670,9 @@ function setLoading(show, text = "正在加载...") {
 }
 
 async function loadLocalCustomModel(filename, url) {
-  if (!scene) initThreeStage();
+  if (!scene) await initThreeStage();
   if (!scene) return false;
+  if (!(await ensureVrmLoadersLoaded())) return false;
   const mySeq = ++modelLoadSeq;
   setLoading(true, `正在加载 ${filename}...`);
   try {
@@ -2142,6 +2215,11 @@ function stopLoop() {
   }
 }
 
+let lastActiveInteractMs = 0;
+function _markRinneActive(ms = 2200) {
+  lastActiveInteractMs = Math.max(lastActiveInteractMs, performance.now() + ms);
+}
+
 function startLoop() {
   if (!shouldRunLoop()) {
     stopLoop();
@@ -2151,14 +2229,28 @@ function startLoop() {
   // Reset clock delta so resuming from closed or hidden tab never causes a large dt spike
   if (clock) clock.getDelta();
   lastRafPaintMs = 0;
+  _markRinneActive(2600);
   const tick = (nowRaf) => {
     if (!shouldRunLoop()) {
       rafId = 0;
       return;
     }
     rafId = requestAnimationFrame(tick);
-    // Cap animation loop to ~60fps on 120Hz/240Hz gaming monitors to keep GPU/CPU footprint minimal!
-    if (lastRafPaintMs && (nowRaf - lastRafPaintMs) < 15.2) return;
+    // Adaptive FPS: crisp 60fps during interaction/speech/blinks/expression transitions,
+    // smoothly drops to ~26fps during calm idle breathing to cut idle GPU load by >55%!
+    const isHot = Boolean(
+      isSpeaking ||
+      isPetting ||
+      vrmPointerHovering ||
+      blinkPhase > 0 ||
+      exprCrossfade < 0.99 ||
+      vrmHandWaveTimer > 0.01 ||
+      petHighlightTimer > 0.01 ||
+      nowRaf < lastActiveInteractMs ||
+      (activeMode === "vrm" && Math.abs(spArmWave.vel) > 0.02)
+    );
+    const minFrameMs = isHot ? 15.2 : 38.0;
+    if (lastRafPaintMs && (nowRaf - lastRafPaintMs) < minFrameMs) return;
     lastRafPaintMs = nowRaf;
 
     const dt = Math.min(0.05, clock.getDelta());
@@ -2709,6 +2801,7 @@ function startLoop() {
    ============================================================================ */
 function applyExpressionObj(expr, showEmote = true) {
   if (!expr) return;
+  _markRinneActive(2400);
   if (expr.face !== currFaceKey) {
     prevFaceKey = currFaceKey;
     currFaceKey = expr.face;
@@ -3340,8 +3433,10 @@ function triggerDialogue(lineObj, exprOverride = null, speakAudio = true) {
   }
 }
 
+let aiPrefetchTimer = 0;
 function prefetchSilentAiLines() {
-  if (!aiMode || aiFetchInFlight) return;
+  if (!aiMode || aiFetchInFlight || !rinneUnlocked || !rinneEnabled) return;
+  if (!dockEl || !dockEl.classList.contains("open")) return;
   aiFetchInFlight = true;
   aiInteractionsSinceFetch = 0;
   lastAiFetchAt = Date.now();
@@ -3409,8 +3504,12 @@ async function ensurePersonaDataLoaded() {
     } catch { }
   }
 
-  if (aiMode && aiLineQueue.length === 0) {
-    setTimeout(() => prefetchSilentAiLines(), 2400);
+  if (aiMode && rinneUnlocked && rinneEnabled && dockEl && dockEl.classList.contains("open") && aiLineQueue.length === 0) {
+    clearTimeout(aiPrefetchTimer);
+    aiPrefetchTimer = setTimeout(() => {
+      aiPrefetchTimer = 0;
+      prefetchSilentAiLines();
+    }, 2400);
   }
   refreshBakedDynamicPool();
 }
@@ -3707,6 +3806,7 @@ function renderVoicePackPanel() {
           } else {
             await loadVoicePresetsList();
           }
+          if (typeof window.refreshSettingsVoicePackCard === "function") window.refreshSettingsVoicePackCard(false);
           if (typeof window.toast === "function") window.toast(res.summary_text || "凛音语音包导入解压完成");
         } else {
           if (typeof window.toast === "function") window.toast((res && res.detail) || `导入解压失败 (${r.status})`, true);
@@ -3819,8 +3919,15 @@ function renderVoicePackPanel() {
     const btn = ev.currentTarget;
     if (btn.disabled) return;
     if (Number((libContext && libContext.count) || 0) === 0 && aiLineQueue.length === 0) {
-      if (typeof window.toast === "function") window.toast("当前游戏库还是空的，添加或导入游戏后再为你生成专属游戏库语音哦", true);
-      return;
+      // Refresh live library context once in case games were imported while Snow Window stayed open
+      try {
+        const stFresh = await fetch("/api/rinne/state").then((r) => (r.ok ? r.json() : null));
+        if (stFresh && stFresh.ok && stFresh.context) libContext = stFresh.context;
+      } catch { }
+      if (Number((libContext && libContext.count) || 0) === 0 && aiLineQueue.length === 0) {
+        if (typeof window.toast === "function") window.toast("当前游戏库还是空的，添加或导入游戏后再为你生成专属游戏库语音哦", true);
+        return;
+      }
     }
     const oldTxt = btn.textContent;
     btn.disabled = true;
@@ -4075,6 +4182,7 @@ function handleStagePointerMove(e) {
   const { tu, tvGl } = screenToTexUv(ux, uy);
   live2dPointerTex = { tu, tvGl, active: true };
   lastPointerMoveAt = performance.now();
+  _markRinneActive(2400);
   const hovered = detectHitZone(ux, uy);
   hoverZone = hovered;
   if (hovered !== prevHoverZone) {
@@ -4746,8 +4854,10 @@ const _RINNE_AWAKEN_FIRST_LINE = {
   mood: "warm",
 };
 
+let cinematicFadeTimer = 0;
 async function _revealRinneAfterAwakening(firstLine, lineSpoken, isReplay) {
-  await window.openSecret3DCompanion("", { silentGreeting: true, forceOpen: true });
+  if (isReplay && !rinneEnabled) return;
+  await window.openSecret3DCompanion("", { silentGreeting: true, forceOpen: !isReplay });
   if (!dockEl || !dockEl.classList.contains("open")) return;
   lastTouchDialogueAt = performance.now();
   applyExpressionObj(pickExpressionForMood(firstLine.mood || "warm"), true);
@@ -4767,6 +4877,10 @@ async function _revealRinneAfterAwakening(firstLine, lineSpoken, isReplay) {
 
 window.playRinneAwakeningCinematic = (isReplay = false) => {
   return new Promise((resolve) => {
+    if (cinematicFadeTimer) {
+      clearTimeout(cinematicFadeTimer);
+      cinematicFadeTimer = 0;
+    }
     if (typeof activeCinematicCleanup === "function") {
       try { activeCinematicCleanup(true); } catch { }
       activeCinematicCleanup = null;
@@ -4937,13 +5051,18 @@ window.playRinneAwakeningCinematic = (isReplay = false) => {
       window.removeEventListener("resize", resize);
       try { stopCelesta(); } catch { }
       if (immediate) {
+        if (cinematicFadeTimer) {
+          clearTimeout(cinematicFadeTimer);
+          cinematicFadeTimer = 0;
+        }
         overlay.remove();
         window.__rinneCinematicActive = false;
         resolve({ lineSpoken, immediate: true });
         return;
       }
       overlay.classList.add("fade-out");
-      setTimeout(async () => {
+      cinematicFadeTimer = setTimeout(async () => {
+        cinematicFadeTimer = 0;
         overlay.remove();
         window.__rinneCinematicActive = false;
         if (isReplay) {
@@ -5166,7 +5285,7 @@ async function uploadLocalModel(file) {
 }
 
 function resizeRenderer() {
-  if (!renderer || !camera || !stageEl) return;
+  if (!renderer || !camera || !stageEl || !dockEl || !dockEl.classList.contains("open")) return;
   _syncRendererPixelRatio();
   const w = Math.max(220, stageEl.clientWidth || 336);
   const h = Math.max(220, stageEl.clientHeight || 336);
@@ -5272,7 +5391,9 @@ window.gcRefreshRinneChatModel = async () => {
       _syncChatModelBtn();
       _syncChatWebBtn();
       syncTopBarControls();
-      if (aiMode && hasAiKey && aiLineQueue.length === 0) prefetchSilentAiLines();
+      if (aiMode && hasAiKey && rinneUnlocked && rinneEnabled && dockEl && dockEl.classList.contains("open") && aiLineQueue.length === 0) {
+        prefetchSilentAiLines();
+      }
     }
   } catch { }
   refreshVoiceChatStatus(true);
@@ -5560,8 +5681,8 @@ function setChatDockOpen(open) {
     _syncVoiceCallUi();
     window.gcRefreshRinneChatModel?.();
     refreshVoiceChatStatus(false);
-    if (voiceEnabled) {
-      fetch("/api/rinne/voice-pack/warmup?force=true", { method: "POST" }).catch(() => { });
+    if (voiceEnabled && voiceMode === "realtime" && voicePreset === "rinne_cool_muse_clone") {
+      fetch("/api/rinne/voice-pack/warmup", { method: "POST" }).catch(() => { });
     }
     requestAnimationFrame(() => {
       clampDockToViewport();
@@ -5571,20 +5692,36 @@ function setChatDockOpen(open) {
     if (chatMinimal && !dockPointerInside) {
       _scheduleMinimalChatAutoHide(3500);
     }
-    setTimeout(resizeRenderer, 230);
+    clearTimeout(chatResizeTimer);
+    chatResizeTimer = setTimeout(() => { chatResizeTimer = 0; resizeRenderer(); }, 230);
   } else {
     requestAnimationFrame(refreshStageRect);
-    setTimeout(resizeRenderer, 230);
+    clearTimeout(chatResizeTimer);
+    chatResizeTimer = setTimeout(() => { chatResizeTimer = 0; resizeRenderer(); }, 230);
   }
 }
+
+let chatSessionEpoch = 0;
+let chatResizeTimer = 0;
+let stageResizeRaf = 0;
 
 async function sendRinneChatMessage(rawText) {
   const msg = String(rawText || "").trim();
   if (!msg || chatInFlight) return;
+  const myChatEpoch = chatSessionEpoch;
 
   const inp = document.getElementById("s3dChatInput");
   const sendBtn = document.getElementById("s3dChatSend");
   if (inp) inp.value = "";
+
+  // Pause active voice call recognition / VAD recording so typed turns don't collide with live speech
+  if (voiceCallActive) {
+    vadSpeaking = false;
+    _stopActiveMediaRecorder(true);
+    _stopSpeechRecognition(true);
+    voiceCallState = "thinking";
+    _syncVoiceCallUi();
+  }
 
   // Commit any prior pending voice-synced reply cleanly before snapshotting prevTurns
   stopCurrentVoice(true, "superseded");
@@ -5654,7 +5791,7 @@ async function sendRinneChatMessage(rawText) {
     if (shouldSpeakChat && dockIsOpen) {
       let chatCommitted = false;
       const commitReply = (revealSub) => {
-        if (chatCommitted) return;
+        if (chatCommitted || myChatEpoch !== chatSessionEpoch) return;
         chatCommitted = true;
         chatHistory.push(replyObj);
         if (chatHistory.length > 24) chatHistory = chatHistory.slice(-24);
@@ -5676,12 +5813,15 @@ async function sendRinneChatMessage(rawText) {
       speakLineVoice(replyObj, "", false, false, {
         realtimeChat: true,
         onReveal: () => commitReply(true),
-        onCancel: (reason) => commitReply(reason === "muted"),
+        onCancel: (reason) => {
+          if (reason !== "cleared") commitReply(reason === "muted");
+        },
       });
       renderChatLog();
       _syncChatStatusBadge();
     } else {
       chatInFlight = false;
+      if (myChatEpoch !== chatSessionEpoch) return;
       chatHistory.push(replyObj);
       if (chatHistory.length > 24) chatHistory = chatHistory.slice(-24);
       _saveChatHistory();
@@ -5760,6 +5900,7 @@ function _watchAsrInstallTask(taskId) {
   clearInterval(asrInstallWatchTimer);
   let ticks = 0;
   asrInstallWatchTimer = setInterval(async () => {
+    if (document.hidden) return;
     ticks += 1;
     if (ticks > 300) {
       clearInterval(asrInstallWatchTimer);
@@ -5776,7 +5917,7 @@ function _watchAsrInstallTask(taskId) {
         await refreshVoiceChatStatus(true);
       } else if (!t && ticks % 4 === 0) {
         const st = await refreshVoiceChatStatus(true);
-        if (st && st.offline_asr_ready) {
+        if ((st && st.offline_asr_ready) || ticks >= 16) {
           clearInterval(asrInstallWatchTimer);
           asrInstallWatchTimer = 0;
           asrInstallTaskId = "";
@@ -6004,7 +6145,7 @@ function _stopActiveMediaRecorder(discard = true) {
   clearTimeout(mediaRecorderStopSafetyTimer);
   mediaRecorderStopSafetyTimer = 0;
   const rec = mediaRecorder;
-  if (!rec) return;
+  if (!rec) return false;
   rec._gcDiscard = Boolean(discard);
   mediaRecorderDiscard = Boolean(discard);
   if (discard) {
@@ -6015,15 +6156,30 @@ function _stopActiveMediaRecorder(discard = true) {
     try { rec.onstop = null; } catch { }
     try { rec.onerror = null; } catch { }
   }
+  let didStop = false;
   try {
-    if (rec.state !== "inactive") rec.stop();
-  } catch { }
+    if (rec.state !== "inactive") {
+      rec.stop();
+      didStop = true;
+    } else if (!discard) {
+      mediaRecorder = null;
+      mediaRecorderMode = "";
+      mediaRecorderChunks = [];
+    }
+  } catch {
+    if (!discard) {
+      mediaRecorder = null;
+      mediaRecorderMode = "";
+      mediaRecorderChunks = [];
+    }
+  }
   if (!discard && !voiceCallActive) {
     mediaRecorderStopSafetyTimer = setTimeout(() => {
       mediaRecorderStopSafetyTimer = 0;
       if (!voiceCallActive && !pttActive) _releaseMicStream();
     }, 600);
   }
+  return didStop;
 }
 
 function _stopSpeechRecognition(abortNow = true) {
@@ -6095,6 +6251,7 @@ function stopVoiceConversation(reason = "") {
   pttPointerId = null;
   pttCancelled = false;
   pttInterimText = "";
+  speechRecFinalText = "";
 
   const wasCall = voiceCallActive;
   voiceCallActive = false;
@@ -6193,8 +6350,21 @@ async function _acquireMicStream(expectedToken, forPtt = false) {
       micSourceNode.connect(micAnalyser);
     }
   } catch {
+    if (micAudioCtx) {
+      try { micAudioCtx.close(); } catch { }
+      micAudioCtx = null;
+    }
+    micSourceNode = null;
     micAnalyser = null;
     micTimeData = null;
+  }
+
+  if (!forPtt && (!micAnalyser || !micTimeData)) {
+    _releaseMicStream();
+    if (typeof window.toast === "function") {
+      window.toast("浏览器音频分析模块初始化失败，无法启动实时语音通话", true);
+    }
+    return false;
   }
 
   return isStillValid();
@@ -6385,7 +6555,10 @@ function _startVadLoop() {
         vadSpeaking = false;
         voiceCallState = "thinking";
         _syncVoiceCallUi();
-        _stopActiveMediaRecorder(false);
+        if (!_stopActiveMediaRecorder(false)) {
+          // Recorder already inactive / failed -> immediately recover back to listening instead of locking in "thinking"
+          _enterVoiceCallListening();
+        }
       } else if (silenceDur >= 750 && voicedSpan < 350) {
         vadSpeaking = false;
         voiceCallState = "listening";
@@ -6444,7 +6617,7 @@ function _startSpeechRecognitionForCall() {
   };
 
   rec.onresult = (ev) => {
-    if (!voiceCallActive || myToken !== voiceCallToken || speechRec !== rec) return;
+    if (!voiceCallActive || myToken !== voiceCallToken || speechRec !== rec || chatInFlight || voiceChatInFlight || isSpeaking || pttActive) return;
     let fin = "";
     let intr = "";
     for (let i = 0; i < ev.results.length; i++) {
@@ -6545,10 +6718,25 @@ function _enterVoiceCallListening() {
   voiceCallState = "listening";
   _syncVoiceCallUi();
 
-  if (_getVoiceChatRoute() === "browser_speech") {
+  const route = _getVoiceChatRoute();
+  if (route === "browser_speech") {
+    if (vadIntervalId || micStream) _releaseMicStream();
     _startSpeechRecognitionForCall();
-  } else if (micStream && micAnalyser) {
-    if (!vadIntervalId) _startVadLoop();
+  } else {
+    if (speechRec) _stopSpeechRecognition(true);
+    if (micStream && micAnalyser) {
+      if (!vadIntervalId) _startVadLoop();
+    } else {
+      const myTok = voiceCallToken;
+      _acquireMicStream(myTok, false).then((ok) => {
+        if (!voiceCallActive || myTok !== voiceCallToken || pttActive) return;
+        if (ok && micStream && micAnalyser) {
+          if (!vadIntervalId) _startVadLoop();
+        } else {
+          stopVoiceConversation("mic_failed");
+        }
+      });
+    }
   }
 }
 
@@ -6788,6 +6976,7 @@ async function _beginPttRecording(e) {
   pttCancelled = false;
   pttStartedAt = performance.now();
   pttInterimText = "";
+  speechRecFinalText = "";
   const myPttToken = ++pttStartToken;
 
   if (e && e.pointerId != null) {
@@ -6812,7 +7001,12 @@ async function _beginPttRecording(e) {
   micBtn.classList.add("recording");
   micBtn.classList.remove("cancelling");
   if (inp) {
-    if (!pttOriginalPlaceholder) pttOriginalPlaceholder = inp.placeholder || "对凛音说点什么… (Enter 发送)";
+    const curPh = inp.placeholder || "";
+    if (curPh && !curPh.startsWith("🎙️") && !curPh.startsWith("↩") && !curPh.startsWith("🎧")) {
+      pttOriginalPlaceholder = curPh;
+    } else if (!pttOriginalPlaceholder) {
+      pttOriginalPlaceholder = "对凛音说点什么… (Enter 发送)";
+    }
     inp.classList.add("ptt-recording");
     inp.classList.remove("ptt-cancelling");
     inp.placeholder = "🎙️ 正在录音 0.0s · 松开发送";
@@ -6891,13 +7085,16 @@ function _endPttRecording(e, forceCancel = false) {
   const curRec = mediaRecorder;
   const curRecMode = mediaRecorderMode;
 
+  const capturedSpeechTxt = String(speechRecFinalText || pttInterimText || "").trim();
   _resetPttUi();
   pttActive = false;
   pttPointerId = null;
   pttCancelled = false;
-  if (chatMinimal) {
-    _syncChatMinimalUi();
-    if (!dockPointerInside && !chatManualFolded) _scheduleMinimalChatAutoHide(3500);
+  pttInterimText = "";
+  speechRecFinalText = "";
+  _syncChatMinimalUi();
+  if (chatMinimal && !dockPointerInside && !chatManualFolded) {
+    _scheduleMinimalChatAutoHide(3500);
   }
   if (voiceCallActive) _setVoiceCallSub("", 0);
 
@@ -6941,7 +7138,20 @@ function _endPttRecording(e, forceCancel = false) {
       voiceCallState = "thinking";
       _syncVoiceCallUi();
     }
-    _stopActiveMediaRecorder(false);
+    if (!_stopActiveMediaRecorder(false)) {
+      if (voiceCallActive) _enterVoiceCallListening();
+      else _releaseMicStream();
+    }
+    return;
+  }
+
+  // If browser WebSpeech fired onend before pointer release, still submit its captured transcript!
+  if (capturedSpeechTxt) {
+    if (voiceCallActive) {
+      voiceCallState = "thinking";
+      _syncVoiceCallUi();
+    }
+    sendRinneVoiceChat({ transcript: capturedSpeechTxt });
     return;
   }
 
@@ -6957,6 +7167,7 @@ async function sendRinneVoiceChat({ audioBlob = null, audioMime = "", transcript
   if (chatInFlight || voiceChatInFlight) return;
 
   const myCallTok = voiceCallToken;
+  const myChatEpoch = chatSessionEpoch;
   const inp = document.getElementById("s3dChatInput");
   const sendBtn = document.getElementById("s3dChatSend");
 
@@ -7016,11 +7227,27 @@ async function sendRinneVoiceChat({ audioBlob = null, audioMime = "", transcript
     const data = await resp.json().catch(() => ({}));
     if (voiceCtrl.signal.aborted) return;
 
+    if (data && data.empty_speech) {
+      if (dotEl) dotEl.classList.remove("thinking");
+      if (voiceCallActive && myCallTok === voiceCallToken) {
+        voiceCallConsecErrors = 0;
+        _setVoiceCallSub("没太听清，再说一次吧", 2400);
+        _scheduleVoiceCallResume(750);
+      } else if (typeof window.toast === "function") {
+        window.toast("没听清你说的话，再试一次吧");
+      }
+      return;
+    }
+
     if (!resp.ok || !data || !data.ok || !data.reply) {
       const detail = resp.status === 404
         ? "语音对话接口未加载（HTTP 404），请重启 GameChronicle 后台服务后重试"
         : ((data && data.detail) ? String(data.detail) : `凛音暂时没能连通语音对话（HTTP ${resp.status}）`);
-      const isEmptySpeech = resp.status === 400 || /没听清|未检测到|空白|太短|无语音|没有听到|empty/i.test(detail);
+      const isEmptySpeech = (
+        resp.status === 400
+        && /没听清|未检测到|空白|太短|无语音|没有听到|没有收到语音|empty/i.test(detail)
+        && !/API Key|密钥|未配置|Gemini|Whisper/i.test(detail)
+      );
       if (isEmptySpeech) {
         if (dotEl) dotEl.classList.remove("thinking");
         if (voiceCallActive && myCallTok === voiceCallToken) {
@@ -7069,7 +7296,7 @@ async function sendRinneVoiceChat({ audioBlob = null, audioMime = "", transcript
     if (shouldSpeakChat && dockIsOpen) {
       let chatCommitted = false;
       const commitReply = (revealSub) => {
-        if (chatCommitted) return;
+        if (chatCommitted || myChatEpoch !== chatSessionEpoch) return;
         chatCommitted = true;
         chatHistory.push(replyObj);
         if (chatHistory.length > 24) chatHistory = chatHistory.slice(-24);
@@ -7095,13 +7322,16 @@ async function sendRinneVoiceChat({ audioBlob = null, audioMime = "", transcript
       speakLineVoice(replyObj, "", false, false, {
         realtimeChat: true,
         onReveal: () => commitReply(true),
-        onCancel: (reason) => commitReply(reason === "muted"),
+        onCancel: (reason) => {
+          if (reason !== "cleared") commitReply(reason === "muted");
+        },
       });
       renderChatLog();
       _syncChatStatusBadge();
     } else {
       chatInFlight = false;
       voiceChatInFlight = false;
+      if (myChatEpoch !== chatSessionEpoch) return;
       chatHistory.push(replyObj);
       if (chatHistory.length > 24) chatHistory = chatHistory.slice(-24);
       _saveChatHistory();
@@ -7340,6 +7570,7 @@ function ensureDockDom() {
     const cy = r.top + r.height * 0.40;
     pointerNdc.x = Math.tanh((e.clientX - cx) / Math.max(220, cachedWinW * 0.34));
     pointerNdc.y = Math.tanh(-(e.clientY - cy) / Math.max(200, cachedWinH * 0.34));
+    _markRinneActive(1800);
   }, { passive: true });
 
   stageEl.addEventListener("pointerenter", () => { refreshStageRect(); }, { passive: true });
@@ -7360,7 +7591,11 @@ function ensureDockDom() {
 
   if (typeof ResizeObserver === "function" && !stageResizeObs) {
     stageResizeObs = new ResizeObserver(() => {
-      if (dockEl && dockEl.classList.contains("open")) resizeRenderer();
+      if (!dockEl || !dockEl.classList.contains("open") || stageResizeRaf) return;
+      stageResizeRaf = requestAnimationFrame(() => {
+        stageResizeRaf = 0;
+        resizeRenderer();
+      });
     });
     stageResizeObs.observe(stageEl);
   }
@@ -7377,7 +7612,11 @@ function ensureDockDom() {
       _syncVoiceCallUi();
     }
     persistRinneSetting({ voice_enabled: voiceEnabled }).then(() => {
-      if (!voiceEnabled && isDrawerOpen) setTimeout(() => loadVoicePresetsList(), 900);
+      if (!voiceEnabled && isDrawerOpen) {
+        setTimeout(() => {
+          if (isDrawerOpen && dockEl && dockEl.classList.contains("open")) loadVoicePresetsList();
+        }, 900);
+      }
     });
   });
 
@@ -7536,11 +7775,15 @@ function ensureDockDom() {
   });
 
   document.getElementById("s3dChatClear").addEventListener("click", () => {
-    if (chatInFlight) return;
+    if (chatInFlight || voiceChatInFlight) return;
+    chatSessionEpoch += 1;
+    pendingVoiceCancelReveal = null;
+    stopCurrentVoice(true, "cleared");
     chatHistory = [];
     chatErrorNote = "";
     _saveChatHistory();
     renderChatLog();
+    _syncChatStatusBadge();
     const inp = document.getElementById("s3dChatInput");
     if (inp) inp.focus();
   });
@@ -7656,6 +7899,8 @@ function ensureDockDom() {
 
   window.addEventListener("pagehide", () => {
     stopVoiceConversation("pagehide");
+    clearInterval(asrInstallWatchTimer);
+    asrInstallWatchTimer = 0;
   });
 
   document.addEventListener("keydown", (e) => {
@@ -7668,6 +7913,9 @@ function ensureDockDom() {
     if (document.hidden) {
       stopVoiceConversation("hidden");
       stopLoop();
+      if (audioCtx && audioCtx.state === "running") {
+        try { audioCtx.suspend(); } catch { }
+      }
       endDockDrag();
       endStagePointer();
       hoverZone = "";
@@ -7698,11 +7946,14 @@ window.openSecret3DCompanion = async (greeting = "", opts = {}) => {
   _syncGlobalEntryVisibility();
   clampDockToViewport();
   if (!isInitialized) {
-    initThreeStage();
+    setLoading(true, "正在唤醒雪窗引擎...");
+    await initThreeStage();
+    setLoading(false);
     refreshStageRect();
-    const tasks = [refreshModelsList(true)];
+    const tasks = [];
+    if (isInitialized) tasks.push(refreshModelsList(true));
     if (!opts.skipPersonaReload) tasks.push(ensurePersonaDataLoaded());
-    await Promise.all(tasks);
+    if (tasks.length) await Promise.all(tasks);
   } else {
     resizeRenderer();
     startLoop();
@@ -7714,7 +7965,7 @@ window.openSecret3DCompanion = async (greeting = "", opts = {}) => {
     }
     return;
   }
-  if (voiceMode === "realtime" && voiceEnabled) {
+  if (voiceMode === "realtime" && voiceEnabled && voicePreset === "rinne_cool_muse_clone") {
     fetch("/api/rinne/voice-pack/warmup", { method: "POST" }).catch(() => { });
   }
   if (!wasOpen && !opts.silentGreeting) {
@@ -7726,6 +7977,14 @@ window.openSecret3DCompanion = async (greeting = "", opts = {}) => {
 window.closeSecret3DCompanion = () => {
   stopVoiceConversation("close");
   _cancelMinimalChatAutoHide();
+  clearTimeout(aiPrefetchTimer);
+  aiPrefetchTimer = 0;
+  clearTimeout(chatResizeTimer);
+  chatResizeTimer = 0;
+  if (stageResizeRaf) {
+    cancelAnimationFrame(stageResizeRaf);
+    stageResizeRaf = 0;
+  }
   chatAutoHidden = false;
   chatManualFolded = false;
   dockPointerInside = false;
@@ -7742,6 +8001,9 @@ window.closeSecret3DCompanion = () => {
   endStagePointer();
   _resetDragHold();
   stopCurrentVoice(true);
+  if (audioCtx && audioCtx.state === "running") {
+    try { audioCtx.suspend(); } catch { }
+  }
   stopLoop();
   cachedStageRect = null;
   hoverZone = "";

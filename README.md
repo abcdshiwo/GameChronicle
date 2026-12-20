@@ -1,4 +1,4 @@
-# GameChronicle · 你的全平台个人游戏回忆录 (`v1.1.0`)
+# GameChronicle · 你的全平台个人游戏回忆录 (`v1.1.2`)
 
 > **免费个人自用 · 严禁商用**：本项目为个人非商业开源项目（详见 [LICENSE](./LICENSE) 与 [NOTICE.md](./NOTICE.md)），欢迎玩家免费自用、学习交流，严禁任何形式的倒卖、打包收费或商业用途。
 
@@ -50,13 +50,12 @@
 ### 准备条件
 - **系统**：Windows 10 或 11（64 位）
 - **浏览器**：Chrome、Edge、Firefox 等常见浏览器都可以
-- **Python**：需要电脑上装一个 Python 3.10 或更高版本（推荐去 [python.org/downloads](https://www.python.org/downloads/) 下最新的 3.11/3.12，安装界面最底下记得勾选 **`Add python.exe to PATH`**）。
+- **无需安装 Python**：正式发行版压缩包已经把运行环境和全部必要组件直接打包在里面了，**下载解压后就能直接用，不用自己装 Python，也不用首次启动等联网下依赖**。
 
-### 三步上手（推荐，不用敲命令）
-1. 去 [GitHub Releases](https://github.com/ZeldaBreath/GameChronicle/releases) 下载最新主包 **`GameChronicle-v1.1.0.zip`**，随便解压到电脑上哪个文件夹都行（支持中文路径和空格，比如 `D:\游戏工具\GameChronicle`）。
+### 三步上手（推荐，解压即用）
+1. 去 [GitHub Releases](https://github.com/ZeldaBreath/GameChronicle/releases) 下载最新主包 **`GameChronicle-v1.1.2.zip`**，随便解压到电脑上哪个文件夹都行（支持中文路径和空格，比如 `D:\游戏工具\GameChronicle`）。
 2. 双击文件夹里的 **`start_gamechronicle.bat`**（以后平时用双击 **`start_silent.vbs`** 就不会弹黑框）：
-   - 第一次打开会自动装好软件需要的组件（大约等 1~3 分钟，国内网络卡顿会自动切国内镜像源）；
-   - 装完后软件会自动缩到右下角托盘，并自动弹出浏览器打开界面。
+   - 软件会直接启动并缩到右下角托盘，同时自动弹出浏览器打开界面，几秒钟就能开始使用。
 3. **想要雪窗伙伴的 2,000 句中/日语音包？（可选）**
    - 启动软件后，去左侧 **「设置与 AI → 软件版本与开源更新」** 里点一下一键下载就会自动装好；
    - 也可以手动把 `GameChronicle-v1.0.0-rinne-voice-pack.zip` 放到软件文件夹里再双击 `start_gamechronicle.bat`，它会自动帮你解压，不用自己手动折腾。
@@ -64,11 +63,12 @@
 > **排查问题小贴士**：如果双击后没弹出页面，双击 **`start_debug.bat`** 就能看到具体提示信息。
 
 ### 开发者方式（Git 克隆）
+仅从源码运行需要电脑装有 Python 3.10+（推荐 3.11 / 3.12，安装时勾选 `Add python.exe to PATH`）：
 ```powershell
 git clone https://github.com/ZeldaBreath/GameChronicle.git
 cd GameChronicle
 ```
-拉完直接双击 `start_gamechronicle.bat` 即可自动配置并启动。
+拉完直接双击 `start_gamechronicle.bat` 即可自动创建 `.venv` 并安装依赖启动；需要打包带完整内置环境的 Release 压缩包时，运行 `.venv\Scripts\python.exe scripts\build_release.py` 即可一键生成并完成纯净环境校验。
 
 ---
 

@@ -47,6 +47,9 @@
     kpiAnimatedOnce: false,
     audioCtx: null,
     particleRaf: null,
+    particleTimer: 0,
+    particleScrollPauseUntil: 0,
+    windowFocused: true,
     particles: [],
     particleLastTs: 0,
     particleW: window.innerWidth || 1280,
@@ -220,9 +223,35 @@
      ===================================================================== */
   function _shouldParticlesRun() {
     if (!_fxFlag("fx_particles", true)) return false;
-    if (document.hidden) return false;
+    if (document.hidden || !fxRuntime.windowFocused) return false;
     if (window.state && window.state.status && (window.state.status.active_game || window.state.status.active_session_id)) return false;
     return true;
+  }
+
+  function _pauseParticlesSoft() {
+    if (fxRuntime.particleTimer) {
+      clearTimeout(fxRuntime.particleTimer);
+      fxRuntime.particleTimer = 0;
+    }
+    if (fxRuntime.particleRaf) {
+      cancelAnimationFrame(fxRuntime.particleRaf);
+      fxRuntime.particleRaf = null;
+    }
+    fxRuntime.particleLastTs = 0;
+  }
+
+  function _syncWindowIdleState() {
+    const idle = Boolean(document.hidden || !fxRuntime.windowFocused);
+    document.documentElement.classList.toggle("gc-window-idle", idle);
+    if (document.hidden) {
+      _stopConfetti();
+      _stopParticles();
+    } else if (!fxRuntime.windowFocused) {
+      // Soft-pause when window loses focus so petals freeze gently without flickering away
+      _pauseParticlesSoft();
+    } else {
+      _syncParticles(false);
+    }
   }
 
   function _particleCountForDensity() {
@@ -322,8 +351,18 @@
     return base;
   }
 
+  function _isHeavyOverlayOpen() {
+    const sa = document.getElementById("secretArcadeModal");
+    if (sa && sa.classList.contains("open")) return true;
+    const rf = document.getElementById("rfOverlay");
+    if (rf && (rf.classList.contains("show") || rf.classList.contains("open"))) return true;
+    if (document.getElementById("rwCinematicOverlay")) return true;
+    return false;
+  }
+
   function _resizeParticleCanvas(cv) {
-    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    // Ambient translucent particles look identical at 1x CSS pixels while saving >55% VRAM & fill-rate on HiDPI screens
+    const dpr = 1;
     const w = window.innerWidth;
     const h = window.innerHeight;
     fxRuntime.particleW = w;
@@ -338,6 +377,10 @@
   }
 
   function _stopParticles() {
+    if (fxRuntime.particleTimer) {
+      clearTimeout(fxRuntime.particleTimer);
+      fxRuntime.particleTimer = 0;
+    }
     if (fxRuntime.particleRaf) {
       cancelAnimationFrame(fxRuntime.particleRaf);
       fxRuntime.particleRaf = null;
@@ -364,15 +407,39 @@
       fxRuntime.particleStyle = style;
       fxRuntime.particles = Array.from({ length: targetCnt }, () => _spawnParticle(w, h, style, true));
     }
-    if (fxRuntime.particleRaf) return;
+    if (fxRuntime.particleRaf || fxRuntime.particleTimer) return;
 
     const ctx = cv.getContext("2d");
+    const scheduleNext = (delayMs) => {
+      if (fxRuntime.particleTimer || fxRuntime.particleRaf) return;
+      fxRuntime.particleTimer = setTimeout(() => {
+        fxRuntime.particleTimer = 0;
+        if (!_shouldParticlesRun()) {
+          _stopParticles();
+          return;
+        }
+        fxRuntime.particleRaf = requestAnimationFrame(step);
+      }, delayMs);
+    };
+
     const step = (ts) => {
+      fxRuntime.particleRaf = null;
       if (!_shouldParticlesRun()) {
         _stopParticles();
         return;
       }
-      const dt = fxRuntime.particleLastTs ? Math.min(2.2, (ts - fxRuntime.particleLastTs) / 16.67) : 1;
+      // Pause ambient particle repaints during full-screen overlays (Arcade / Recap Film / Awakening) or fast scrolling
+      if (_isHeavyOverlayOpen()) {
+        fxRuntime.particleLastTs = 0;
+        scheduleNext(320);
+        return;
+      }
+      if (fxRuntime.particleScrollPauseUntil && ts < fxRuntime.particleScrollPauseUntil) {
+        fxRuntime.particleLastTs = ts;
+        scheduleNext(80);
+        return;
+      }
+      const dt = fxRuntime.particleLastTs ? Math.min(3.6, (ts - fxRuntime.particleLastTs) / 16.67) : 1;
       fxRuntime.particleLastTs = ts;
       const cw = fxRuntime.particleW;
       const ch = fxRuntime.particleH;
@@ -430,7 +497,8 @@
         }
         ctx.restore();
       }
-      fxRuntime.particleRaf = requestAnimationFrame(step);
+      // Pace ambient drift to ~25fps via timer+rAF so 60/120/240Hz screens avoid continuous backdrop-filter re-blur storms
+      scheduleNext(38);
     };
     fxRuntime.particleLastTs = 0;
     fxRuntime.particleRaf = requestAnimationFrame(step);
@@ -1054,7 +1122,7 @@
     const totalHrs = totalSec / 3600;
     const gd = fxRuntime.guildData;
     const fallbackFlagExp = Array.isArray(_s().gc_weekly_flag_history)
-      ? _s().gc_weekly_flag_history.reduce((acc, h) => acc + Number((h && h.exp_reward) || 120), 0)
+      ? _s().gc_weekly_flag_history.reduce((acc, h) => acc + Number((h && (h.exp_awarded || h.exp_reward)) || 150), 0)
       : 0;
     const swAchExp = gd ? Number(gd.achievements_exp || 0) : fallbackFlagExp;
     const xp = Math.round(totalHrs * 10 + completed * 120 + perfect * 300 + achU * 2 + reviews * 150 + swAchExp);
@@ -2148,15 +2216,31 @@
       if (typeof window.toast === "function") window.toast(`音效风格已切换为：${labels[val] || val}`);
     });
 
-    // Pause particles & confetti cleanly when tab hidden or resized
+    // Pause particles, confetti & decorative CSS pulses cleanly when tab hidden or window unfocused
     document.addEventListener("visibilitychange", () => {
-      if (document.hidden) _stopConfetti();
-      _syncParticles(false);
+      _syncWindowIdleState();
     });
+    window.addEventListener("blur", () => {
+      fxRuntime.windowFocused = false;
+      _syncWindowIdleState();
+    });
+    window.addEventListener("focus", () => {
+      fxRuntime.windowFocused = true;
+      _syncWindowIdleState();
+    });
+    window.addEventListener("pointermove", () => {
+      if (!fxRuntime.windowFocused && !document.hidden) {
+        fxRuntime.windowFocused = true;
+        _syncWindowIdleState();
+      }
+    }, { passive: true });
     window.addEventListener("resize", () => {
       const cv = document.getElementById("gcParticleCanvas");
       if (cv && _shouldParticlesRun()) _resizeParticleCanvas(cv);
     });
+    window.addEventListener("scroll", () => {
+      fxRuntime.particleScrollPauseUntil = performance.now() + 180;
+    }, { passive: true });
 
     // React to theme attribute changes (when user previews/switches themes in Theme Studio!)
     const mo = new MutationObserver(() => {

@@ -16,6 +16,7 @@ Security & Anti-Cheat Guarantee (Vanguard & Tencent ACE / WeGame 100% Safe):
 """
 from __future__ import annotations
 
+import ctypes
 import json
 import math
 import os
@@ -24,13 +25,14 @@ import subprocess
 import threading
 import time
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import httpx
 
-from app import config
+from app import config, db
 
 LIVE_URL = "https://127.0.0.1:2999/liveclientdata/allgamedata"
 DDRAGON_CACHE_PATH = config.DATA_DIR / "lol_ddragon_cache.json"
@@ -177,10 +179,15 @@ class LolLiveCollector:
                 self._matches.append(self._cur)
                 self._cur = None
             self._last_game_time = game_time
-            prev_started = (self._cur or {}).get("started_at") or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            now_dt = datetime.now()
+            start_dt = now_dt - timedelta(seconds=int(game_time))
+            prev_started = (self._cur or {}).get("started_at") or start_dt.strftime("%Y-%m-%d %H:%M:%S")
+            prev_mid = (self._cur or {}).get("match_id") or f"live_{int(start_dt.timestamp())}"
             self._cur = {
                 "source": "live",
+                "match_id": prev_mid,
                 "started_at": prev_started,
+                "ended_at": now_dt.strftime("%Y-%m-%d %H:%M:%S"),
                 "game_mode": str(gd.get("gameMode") or ""),
                 "map": str(gd.get("mapName") or ""),
                 "duration_sec": int(game_time),
@@ -197,7 +204,11 @@ def is_live_in_match() -> bool:
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            with httpx.Client(verify=False, trust_env=False, timeout=1.0) as c:
+            with httpx.Client(
+                verify=False,
+                trust_env=False,
+                timeout=httpx.Timeout(1.0, connect=0.35),
+            ) as c:
                 r = c.get(LIVE_URL)
         return r.status_code == 200
     except Exception:
@@ -209,6 +220,8 @@ def is_live_in_match() -> bool:
 # ==============================================================================
 _DDRAGON_SCHEMA = 2
 _DDRAGON_MEM: dict[str, Any] | None = None
+_DDRAGON_FAIL_TS: float = 0.0
+_DDRAGON_FAIL_COOLDOWN_SEC: float = 300.0
 _DDRAGON_LOCK = threading.Lock()
 
 _RUNE_STYLES_ZH: dict[str, str] = {
@@ -306,9 +319,35 @@ def _load_ddragon_zh_maps() -> dict[str, dict[str, Any]]:
             except Exception:
                 cached = {}
 
-        # Refresh from official Riot Data Dragon CDN
+        # Refresh from official Riot Data Dragon CDN (with 5-min backoff on network failure)
+        global _DDRAGON_FAIL_TS
+        if _DDRAGON_FAIL_TS > 0 and (time.time() - _DDRAGON_FAIL_TS) < _DDRAGON_FAIL_COOLDOWN_SEC:
+            if cached.get("champions"):
+                _DDRAGON_MEM = {
+                    "champions": dict(cached.get("champions") or {}),
+                    "champions_by_id": dict(cached.get("champions_by_id") or {}),
+                    "items": dict(cached.get("items") or {}),
+                    "item_meta": dict(cached.get("item_meta") or {}),
+                    "spells": dict(cached.get("spells") or {}),
+                    "runes": dict(cached.get("runes") or {}),
+                    "rune_styles": {**_RUNE_STYLES_ZH, **dict(cached.get("rune_styles") or {})},
+                }
+                return _DDRAGON_MEM
+            return {
+                "champions": {},
+                "champions_by_id": {},
+                "items": {},
+                "item_meta": {},
+                "spells": {},
+                "runes": {},
+                "rune_styles": dict(_RUNE_STYLES_ZH),
+            }
         try:
-            with httpx.Client(timeout=9.0, follow_redirects=True) as c:
+            proxy_raw = str((db.get_all_settings() or {}).get("ai_proxy") or "").strip()
+            cli_kw: dict[str, Any] = {"timeout": 9.0, "follow_redirects": True}
+            if proxy_raw:
+                cli_kw["proxy"] = proxy_raw if "://" in proxy_raw else f"http://{proxy_raw}"
+            with httpx.Client(**cli_kw) as c:
                 vr = c.get("https://ddragon.leagueoflegends.com/api/versions.json")
                 vr.raise_for_status()
                 versions = vr.json() or []
@@ -401,6 +440,7 @@ def _load_ddragon_zh_maps() -> dict[str, dict[str, Any]]:
                                     pass
                     except Exception:
                         pass
+                    _DDRAGON_FAIL_TS = 0.0
                     _DDRAGON_MEM = {
                         "champions": champions,
                         "champions_by_id": champions_by_id,
@@ -412,8 +452,10 @@ def _load_ddragon_zh_maps() -> dict[str, dict[str, Any]]:
                     }
                     return _DDRAGON_MEM
         except Exception:
-            pass
+            _DDRAGON_FAIL_TS = time.time()
 
+        if not cached.get("champions"):
+            _DDRAGON_FAIL_TS = time.time()
         # Fallback to stale cache if network failed
         if cached.get("champions"):
             _DDRAGON_MEM = {
@@ -597,6 +639,54 @@ def _parse_lockfile(path: Path) -> dict[str, Any] | None:
         return None
 
 
+def _is_process_elevated() -> bool:
+    if os.name != "nt":
+        return False
+    try:
+        return bool(ctypes.WinDLL("shell32").IsUserAnAdmin())
+    except Exception:
+        return False
+
+
+def _discover_registry_install_dirs() -> list[Path]:
+    """Read-only lookup of Tencent WeGame / Riot LoL install paths from Windows Registry & RiotClientInstalls.json."""
+    dirs: list[Path] = []
+    if os.name != "nt":
+        return dirs
+    try:
+        import winreg
+
+        reg_targets = (
+            (winreg.HKEY_CURRENT_USER, r"Software\Tencent\LOL", "InstallPath"),
+            (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Tencent\LOL", "InstallPath"),
+            (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Tencent\LOL", "InstallPath"),
+        )
+        for root_key, sub_key, val_name in reg_targets:
+            try:
+                with winreg.OpenKey(root_key, sub_key) as k:
+                    val, _ = winreg.QueryValueEx(k, val_name)
+                    s = str(val or "").strip().strip('"')
+                    if s:
+                        dirs.append(Path(s))
+            except OSError:
+                continue
+    except Exception:
+        pass
+    try:
+        prog_data = Path(os.environ.get("PROGRAMDATA", r"C:\ProgramData"))
+        rc_json = prog_data / "Riot Games" / "RiotClientInstalls.json"
+        if rc_json.is_file():
+            data = json.loads(rc_json.read_text(encoding="utf-8", errors="ignore"))
+            if isinstance(data, dict):
+                for v in data.values():
+                    if isinstance(v, str) and v.strip():
+                        p = Path(v.strip()).parent
+                        dirs.append(p.parent / "League of Legends")
+    except Exception:
+        pass
+    return dirs
+
+
 def _discover_lockfile_candidates(install_dir: str = "") -> list[Path]:
     paths: list[Path] = []
     seen: set[str] = set()
@@ -607,8 +697,7 @@ def _discover_lockfile_candidates(install_dir: str = "") -> list[Path]:
             seen.add(key)
             paths.append(p)
 
-    if install_dir:
-        base = Path(install_dir)
+    def _add_base(base: Path) -> None:
         for cand in (
             base / "lockfile",
             base / "LeagueClient" / "lockfile",
@@ -616,6 +705,12 @@ def _discover_lockfile_candidates(install_dir: str = "") -> list[Path]:
             base.parent / "LeagueClient" / "lockfile",
         ):
             _add(cand)
+
+    if install_dir:
+        _add_base(Path(install_dir))
+
+    for reg_dir in _discover_registry_install_dirs():
+        _add_base(reg_dir)
 
     # Common CN WeGame + Global Riot Client install directories across drives C-H
     for drive in ("C", "D", "E", "F", "G", "H"):
@@ -636,11 +731,74 @@ def _discover_lockfile_candidates(install_dir: str = "") -> list[Path]:
     return paths
 
 
+def _detect_lcu_lobby_process() -> tuple[bool, bool]:
+    """Fast read-only check whether LeagueClientUx.exe / LeagueClient.exe is running & if cmdline was access-denied."""
+    running = False
+    denied = False
+    try:
+        import psutil
+
+        for proc in psutil.process_iter(["name"]):
+            try:
+                nm = str(proc.info.get("name") or "").lower()
+                if nm in ("leagueclientux.exe", "leagueclient.exe"):
+                    running = True
+                    if nm == "leagueclientux.exe":
+                        try:
+                            cl = proc.cmdline()
+                            if not cl:
+                                denied = True
+                        except psutil.AccessDenied:
+                            denied = True
+                        except Exception:
+                            pass
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return running, denied
+
+
 def _discover_lcu_from_process_cmdline() -> list[dict[str, Any]]:
-    """Read-only WMI query of LeagueClientUx.exe lobby command line (never touches game exe)."""
+    """Read-only query of LeagueClientUx.exe lobby command line (never touches game exe)."""
     if os.name != "nt":
         return []
     out: list[dict[str, Any]] = []
+    seen_ports: set[int] = set()
+
+    # Fast path: read-only psutil inspection (1ms, zero PowerShell spawn)
+    try:
+        import psutil
+
+        for proc in psutil.process_iter(["name"]):
+            try:
+                nm = str(proc.info.get("name") or "").lower()
+                if nm != "leagueclientux.exe":
+                    continue
+                cl = proc.cmdline()
+                if not cl:
+                    continue
+                line = " ".join(cl)
+                m_port = re.search(r"--app-port=(\d+)", line)
+                m_tok = re.search(r"--remoting-auth-token=([A-Za-z0-9_\-]+)", line)
+                if m_port and m_tok:
+                    port = int(m_port.group(1))
+                    if port not in seen_ports:
+                        seen_ports.add(port)
+                        out.append({
+                            "port": port,
+                            "token": m_tok.group(1),
+                            "protocol": "https",
+                            "source": "LeagueClientUx",
+                        })
+            except Exception:
+                continue
+        if out:
+            return out
+    except Exception:
+        pass
+
+    # Fallback: read-only WMI query via PowerShell
     try:
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         cmd = [
@@ -663,12 +821,15 @@ def _discover_lcu_from_process_cmdline() -> list[dict[str, Any]]:
             m_port = re.search(r"--app-port=(\d+)", line)
             m_tok = re.search(r"--remoting-auth-token=([A-Za-z0-9_\-]+)", line)
             if m_port and m_tok:
-                out.append({
-                    "port": int(m_port.group(1)),
-                    "token": m_tok.group(1),
-                    "protocol": "https",
-                    "source": "LeagueClientUx",
-                })
+                port = int(m_port.group(1))
+                if port not in seen_ports:
+                    seen_ports.add(port)
+                    out.append({
+                        "port": port,
+                        "token": m_tok.group(1),
+                        "protocol": "https",
+                        "source": "LeagueClientUx",
+                    })
     except Exception:
         pass
     return out
@@ -684,23 +845,9 @@ def _lcu_get(client: httpx.Client, path: str) -> Any:
         return None
 
 
-def find_lcu_credentials(install_dir: str = "") -> tuple[dict[str, Any], dict[str, Any]] | tuple[None, None]:
-    """Locate a live LCU lobby endpoint and return (creds, current_summoner)."""
-    candidates: list[dict[str, Any]] = []
-    seen_ports: set[int] = set()
-
-    for lf in _discover_lockfile_candidates(install_dir):
-        c = _parse_lockfile(lf)
-        if c and c["port"] not in seen_ports:
-            seen_ports.add(c["port"])
-            candidates.append(c)
-
-    # Also check running LeagueClientUx.exe process (covers custom install folders)
-    for c in _discover_lcu_from_process_cmdline():
-        if c["port"] not in seen_ports:
-            seen_ports.add(c["port"])
-            candidates.append(c)
-
+def _probe_lcu_candidates(
+    candidates: list[dict[str, Any]],
+) -> tuple[dict[str, Any], dict[str, Any]] | tuple[None, None]:
     for cred in candidates:
         base_url = f"https://127.0.0.1:{cred['port']}"
         try:
@@ -711,33 +858,88 @@ def find_lcu_credentials(install_dir: str = "") -> tuple[dict[str, Any], dict[st
                     auth=("riot", cred["token"]),
                     verify=False,
                     trust_env=False,
-                    timeout=2.2,
+                    timeout=httpx.Timeout(2.2, connect=0.6),
                 ) as hc:
                     summ = _lcu_get(hc, "/lol-summoner/v1/current-summoner")
-                    if isinstance(summ, dict) and (summ.get("puuid") or summ.get("summonerId") or summ.get("displayName") or summ.get("gameName")):
+                    if isinstance(summ, dict) and (
+                        summ.get("puuid")
+                        or summ.get("summonerId")
+                        or summ.get("displayName")
+                        or summ.get("gameName")
+                    ):
                         return cred, summ
         except Exception:
             continue
     return None, None
 
 
+def find_lcu_credentials(install_dir: str = "") -> tuple[dict[str, Any], dict[str, Any]] | tuple[None, None]:
+    """Locate a live LCU lobby endpoint and return (creds, current_summoner)."""
+    lockfile_candidates: list[dict[str, Any]] = []
+    seen_ports: set[int] = set()
+
+    for lf in _discover_lockfile_candidates(install_dir):
+        c = _parse_lockfile(lf)
+        if c and c["port"] not in seen_ports:
+            seen_ports.add(c["port"])
+            lockfile_candidates.append(c)
+
+    # Probe fast lockfile candidates FIRST; only invoke PowerShell WMI as a fallback
+    hit_cred, hit_summ = _probe_lcu_candidates(lockfile_candidates)
+    if hit_cred and hit_summ:
+        return hit_cred, hit_summ
+
+    # Fallback: check running LeagueClientUx.exe process (covers custom install folders)
+    proc_candidates: list[dict[str, Any]] = []
+    for c in _discover_lcu_from_process_cmdline():
+        if c["port"] not in seen_ports:
+            seen_ports.add(c["port"])
+            proc_candidates.append(c)
+
+    return _probe_lcu_candidates(proc_candidates)
+
+
 def get_lcu_status(install_dir: str = "") -> dict[str, Any]:
     """Check whether LoL lobby client (LCU) or live match API (2999) is currently reachable."""
-    live = is_live_in_match()
-    cred, summ = find_lcu_credentials(install_dir)
+    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="gc-lcu-stat") as ex:
+        fut_live = ex.submit(is_live_in_match)
+        fut_lcu = ex.submit(find_lcu_credentials, install_dir)
+        try:
+            live = bool(fut_live.result())
+        except Exception:
+            live = False
+        try:
+            cred, summ = fut_lcu.result()
+        except Exception:
+            cred, summ = None, None
+    is_admin = _is_process_elevated()
     if not cred or not summ:
+        lobby_running, cmd_denied = _detect_lcu_lobby_process()
+        needs_admin = bool(lobby_running and not is_admin)
+        if needs_admin:
+            msg = (
+                "检测到《英雄联盟》客户端大厅正在运行，但国服 WeGame 以管理员权限启动了大厅且清空了 lockfile，"
+                "当前普通权限下 Windows 禁止读取大厅本地接口凭证。点击右侧「🛡 管理员权限重启服务」授权后即可一键直连拉取完整时间线战绩；"
+                "也可保持普通权限，在客户端下载回放后用「⚡ 扫描本机 Replays / 📂 导入 .rofl」离线分析。"
+            )
+        elif live:
+            msg = "检测到正在对局中（2999 实时接口已就绪），但未发现客户端大厅 LCU；打完后回到大厅即可一键拉取近期完整战绩。"
+        elif lobby_running:
+            msg = "检测到《英雄联盟》大厅进程正在启动中，请等待大厅完全加载登录后点击「🔍 检测大厅」重试。"
+        else:
+            msg = "未检测到运行中的《英雄联盟》客户端大厅（支持国服 WeGame 与国际服 Riot 客户端）。请先打开游戏大厅再点击拉取。"
         return {
             "ok": True,
             "lcu_connected": False,
+            "lcu_process_detected": lobby_running,
+            "lcu_needs_admin": needs_admin,
+            "lcu_cmdline_denied": cmd_denied,
+            "is_admin": is_admin,
             "live_in_match": live,
             "summoner_name": "",
             "tag_line": "",
             "summoner_level": 0,
-            "message": (
-                "检测到正在对局中（2999 实时接口已就绪），但未发现客户端大厅 LCU；打完后回到大厅即可一键拉取近期完整战绩。"
-                if live
-                else "未检测到运行中的《英雄联盟》客户端大厅（支持国服 WeGame 与国际服 Riot 客户端）。请先打开游戏大厅再点击拉取。"
-            ),
+            "message": msg,
         }
     gname = str(summ.get("gameName") or summ.get("displayName") or summ.get("internalName") or "").strip()
     tag = str(summ.get("tagLine") or "").strip()
@@ -745,6 +947,9 @@ def get_lcu_status(install_dir: str = "") -> dict[str, Any]:
     return {
         "ok": True,
         "lcu_connected": True,
+        "lcu_process_detected": True,
+        "lcu_needs_admin": False,
+        "is_admin": is_admin,
         "live_in_match": live,
         "summoner_name": full_name,
         "game_name": gname,
@@ -1370,6 +1575,12 @@ def fetch_lcu_recent_matches(limit: int = 15, install_dir: str = "") -> dict[str
     limit = max(1, min(20, int(limit or 15)))
     cred, summ = find_lcu_credentials(install_dir)
     if not cred or not summ:
+        lobby_running, _ = _detect_lcu_lobby_process()
+        if lobby_running and not _is_process_elevated():
+            raise RuntimeError(
+                "检测到《英雄联盟》国服大厅正在运行，但 WeGame 以管理员权限启动且清空了 lockfile，"
+                "当前普通权限无法读取大厅只读接口凭证。请点击下方状态栏的「🛡 管理员权限重启服务」授权后即可一键拉取（或改用「📂 导入 .rofl」离线回放）。"
+            )
         raise RuntimeError(
             "未检测到运行中的《英雄联盟》客户端大厅。请先打开英雄联盟客户端（支持国服 WeGame 与国际服 Riot 客户端），无需进对局，在客户端大厅即可安全拉取近期战绩。"
         )
@@ -1439,6 +1650,43 @@ def _parse_ts(s: str) -> datetime | None:
     return None
 
 
+def _find_overlapping_live_index(cur_list: list[dict[str, Any]], full_match: dict[str, Any]) -> int:
+    """Locate an existing live-API (2999) snapshot in `cur_list` that represents the same match as `full_match`."""
+    full_start = _parse_ts(str(full_match.get("started_at") or ""))
+    full_end = _parse_ts(str(full_match.get("ended_at") or ""))
+    full_dur = int(full_match.get("duration_sec") or 0)
+    full_champ = str((full_match.get("me") or {}).get("champion") or "").strip().lower()
+    full_me = str((full_match.get("me") or {}).get("name") or "").strip().lower()
+
+    best_idx = -1
+    best_delta = 10**9
+    for idx, item in enumerate(cur_list):
+        if not isinstance(item, dict) or item.get("source") != "live":
+            continue
+        live_dur = int(item.get("duration_sec") or 0)
+        if full_dur > 0 and live_dur > full_dur + 300:
+            continue
+        live_start = _parse_ts(str(item.get("started_at") or ""))
+        if full_start and live_start:
+            win_lo = full_start - timedelta(minutes=20)
+            win_hi = (full_end or (full_start + timedelta(seconds=max(600, full_dur)))) + timedelta(minutes=20)
+            if not (win_lo <= live_start <= win_hi):
+                continue
+            delta = abs((live_start - full_start).total_seconds())
+        else:
+            delta = 0.0
+        live_champ = str((item.get("me") or {}).get("champion") or "").strip().lower()
+        live_me = str((item.get("me") or {}).get("name") or "").strip().lower()
+        champ_ok = (not live_champ) or (not full_champ) or (live_champ in full_champ) or (full_champ in live_champ)
+        me_ok = (not live_me) or (not full_me) or (live_me == full_me)
+        if not (champ_ok or (me_ok and delta <= 600 and abs(full_dur - live_dur) <= 600)):
+            continue
+        if delta < best_delta:
+            best_delta = delta
+            best_idx = idx
+    return best_idx
+
+
 def _merge_rofl_extras_into_lcu(lcu_m: dict[str, Any], old_m: dict[str, Any]) -> dict[str, Any]:
     """Preserve .rofl file linkage and any ROFL-only metrics when upgrading a match with LCU timeline."""
     merged = dict(lcu_m)
@@ -1454,6 +1702,212 @@ def _merge_rofl_extras_into_lcu(lcu_m: dict[str, Any], old_m: dict[str, Any]) ->
             new_me[k] = old_me[k]
     merged["me"] = new_me
     return merged
+
+
+def _summary_matches_session_window(
+    g_summary: dict[str, Any],
+    s_start: datetime | None,
+    s_end: datetime | None,
+    s_dur: int,
+    existing_gids: set[int],
+) -> bool:
+    """Return True if an LCU match summary belongs to this specific session (avoids adjacent back-to-back false matches)."""
+    gid_int = int(g_summary.get("gameId") or 0)
+    if gid_int > 0 and gid_int in existing_gids:
+        return True
+    if not s_start:
+        return False
+    creation_ms = int(g_summary.get("gameCreation") or 0)
+    if creation_ms <= 0:
+        return False
+    m_dur = max(0, int(g_summary.get("gameDuration") or 0))
+    m_start = datetime.fromtimestamp(creation_ms / 1000.0)
+    m_end = m_start + timedelta(seconds=m_dur)
+
+    # Single-point / screenshot-only session without duration: check if timestamp falls inside [m_start-5m, m_end+5m]
+    if not s_end or s_dur < 60:
+        return (m_start - timedelta(minutes=5)) <= s_start <= (m_end + timedelta(minutes=5))
+
+    # Normal tracked session: require genuine wall-clock overlap (>= 60s or >= 25% of shorter span)
+    # OR very close start-time alignment (±6 min) within the session span
+    ov_start = max(m_start, s_start)
+    ov_end = min(m_end, s_end)
+    overlap_sec = (ov_end - ov_start).total_seconds()
+    min_req = min(60.0, max(15.0, 0.25 * min(max(1, m_dur), max(1, s_dur))))
+    if overlap_sec >= min_req:
+        return True
+    start_delta = abs((m_start - s_start).total_seconds())
+    if start_delta <= 360 and m_start <= s_end + timedelta(minutes=4) and s_start <= m_end + timedelta(minutes=4):
+        return True
+    return False
+
+
+def _match_has_deep_lcu(m: dict[str, Any]) -> bool:
+    src = str(m.get("source") or "")
+    if src not in ("lcu", "lcu+rofl"):
+        return False
+    return bool(
+        m.get("timeline_curve")
+        or m.get("build_order")
+        or m.get("combat_positions")
+        or (m.get("me") or {}).get("runes")
+    )
+
+
+def ensure_lcu_match_for_session(
+    session_id: int,
+    limit: int = 20,
+    retry_if_recent: bool = False,
+) -> dict[str, Any]:
+    """Best-effort: pull recent LCU match summaries from the open lobby and attach ONLY the match(es)
+    that match `session_id`'s time window (or upgrade existing live/rofl records in-place).
+
+    Never raises on unavailable lobby or network issues so AI review always proceeds smoothly.
+    """
+    from app import db
+
+    sess = db.get_session(session_id)
+    if not sess:
+        return {"ok": False, "matched": 0, "reason": "session_not_found"}
+    game = db.get_game(sess["game_id"])
+    if not game:
+        return {"ok": False, "matched": 0, "reason": "game_not_found"}
+
+    cur_matches = list(sess.get("matches") or [])
+    # Fast skip if this session already has full deep LCU data and no un-upgraded live/rofl snapshots
+    if cur_matches and all(_match_has_deep_lcu(m) for m in cur_matches if isinstance(m, dict)):
+        return {"ok": True, "matched": 0, "already_ready": True}
+
+    s_start = _parse_ts(str(sess.get("started_at") or ""))
+    s_dur = int(sess.get("duration_seconds") or 0)
+    s_end = _parse_ts(str(sess.get("ended_at") or ""))
+    if not s_end and s_start and s_dur > 0:
+        s_end = s_start + timedelta(seconds=s_dur)
+
+    existing_gids: set[int] = {
+        int(m.get("game_id") or 0)
+        for m in cur_matches
+        if isinstance(m, dict) and int(m.get("game_id") or 0) > 0
+    }
+    if not s_start and not existing_gids:
+        return {"ok": False, "matched": 0, "reason": "no_time_window"}
+
+    try:
+        cred, summ = find_lcu_credentials(str(game.get("install_dir") or ""))
+    except Exception:
+        cred, summ = None, None
+    if not cred or not summ:
+        return {"ok": False, "matched": 0, "reason": "lcu_unavailable"}
+
+    gname = str(summ.get("gameName") or summ.get("displayName") or "").strip()
+    puuid = str(summ.get("puuid") or "").strip()
+    pref_patch: dict[str, Any] = {}
+    if gname:
+        pref_patch["lol_preferred_summoner"] = gname
+    if puuid:
+        pref_patch["lol_preferred_puuid"] = puuid.lower()
+    if pref_patch:
+        try:
+            db.update_settings(pref_patch)
+        except Exception:
+            pass
+
+    lim = max(1, min(20, int(limit or 20)))
+    base_url = f"https://127.0.0.1:{cred['port']}"
+
+    # If a game just ended seconds ago (auto post-game review), Riot's match-history endpoint can lag 2-4s.
+    attempts = 2 if (
+        retry_if_recent
+        and s_end is not None
+        and abs((datetime.now() - s_end).total_seconds()) <= 25
+    ) else 1
+
+    matched_summaries: list[dict[str, Any]] = []
+    parsed_matches: list[dict[str, Any]] = []
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            with httpx.Client(
+                base_url=base_url,
+                auth=("riot", cred["token"]),
+                verify=False,
+                trust_env=False,
+                timeout=6.0,
+            ) as hc:
+                endpoints = [
+                    f"/lol-match-history/v1/products/lol/current-summoner/matches?begIndex=0&endIndex={lim - 1}",
+                ]
+                if puuid:
+                    endpoints.append(f"/lol-match-history/v1/products/lol/{puuid}/matches?begIndex=0&endIndex={lim - 1}")
+
+                for attempt in range(attempts):
+                    raw_games: list[dict[str, Any]] = []
+                    for ep in endpoints:
+                        data = _lcu_get(hc, ep)
+                        if isinstance(data, dict):
+                            glist = ((data.get("games") or {}).get("games")) or data.get("games") or []
+                            if isinstance(glist, list) and glist:
+                                raw_games = glist[:lim]
+                                break
+                    matched_summaries = [
+                        gs for gs in raw_games
+                        if isinstance(gs, dict)
+                        and _summary_matches_session_window(gs, s_start, s_end, s_dur, existing_gids)
+                    ]
+                    if matched_summaries or attempt + 1 >= attempts:
+                        break
+                    time.sleep(3.0)
+
+                if not matched_summaries:
+                    return {"ok": True, "matched": 0, "reason": "no_matching_recent_game"}
+
+                dd = _load_ddragon_zh_maps()
+                for gs in matched_summaries[:4]:
+                    gid = gs.get("gameId")
+                    full_obj = _lcu_get(hc, f"/lol-match-history/v1/games/{gid}") if gid else None
+                    tl_obj = _lcu_get(hc, f"/lol-match-history/v1/game-timelines/{gid}") if gid else None
+                    m = _parse_lcu_match(full_obj if isinstance(full_obj, dict) else gs, summ, dd, tl_obj)
+                    if m:
+                        parsed_matches.append(m)
+    except Exception:
+        return {"ok": False, "matched": 0, "reason": "lcu_fetch_error"}
+
+    if not parsed_matches:
+        return {"ok": True, "matched": 0, "reason": "parse_empty"}
+
+    changed = False
+    for m in parsed_matches:
+        mid = str(m.get("match_id") or "")
+        gid_int = int(m.get("game_id") or 0)
+        ex_idx = -1
+        for i, old_m in enumerate(cur_matches):
+            if not isinstance(old_m, dict):
+                continue
+            if (mid and str(old_m.get("match_id") or "") == mid) or (gid_int > 0 and int(old_m.get("game_id") or 0) == gid_int):
+                ex_idx = i
+                break
+        if ex_idx >= 0:
+            old_m = cur_matches[ex_idx]
+            if not _match_has_deep_lcu(old_m):
+                cur_matches[ex_idx] = _merge_rofl_extras_into_lcu(m, old_m)
+                changed = True
+            continue
+        live_idx = _find_overlapping_live_index(cur_matches, m)
+        if live_idx >= 0:
+            cur_matches[live_idx] = m
+            changed = True
+        else:
+            cur_matches.append(m)
+            changed = True
+
+    if changed:
+        db.update_session(session_id, {"match_data": cur_matches})
+    return {
+        "ok": True,
+        "matched": len(parsed_matches) if changed else 0,
+        "already_ready": not changed,
+        "summoner_name": gname,
+    }
 
 
 def sync_lcu_matches_to_game(game_id: int, limit: int = 15) -> dict[str, Any]:
@@ -1547,15 +2001,22 @@ def sync_lcu_matches_to_game(game_id: int, limit: int = 15) -> dict[str, Any]:
 
         if attached_sess:
             cur_list = list(attached_sess.get("matches") or [])
-            cur_list = [x for x in cur_list if str(x.get("match_id") or "") != mid]
-            cur_list.append(m)
+            cur_list = [x for x in cur_list if not mid or str(x.get("match_id") or "") != mid]
+            live_idx = _find_overlapping_live_index(cur_list, m)
+            if live_idx >= 0:
+                cur_list[live_idx] = m
+            else:
+                cur_list.append(m)
             db.update_session(attached_sess["id"], {"match_data": cur_list})
             attached_sess["matches"] = cur_list
-            new_idx = len(cur_list) - 1
-            if mid:
-                known_match_ids[mid] = (attached_sess, new_idx)
-            if gid_int > 0:
-                known_by_gid[gid_int] = (attached_sess, new_idx)
+            # Re-index all matches on attached_sess so indices stay exact after any replacement/removal
+            for idx_i, item_m in enumerate(cur_list):
+                im_mid = str(item_m.get("match_id") or "")
+                if im_mid:
+                    known_match_ids[im_mid] = (attached_sess, idx_i)
+                im_gid = int(item_m.get("game_id") or 0)
+                if im_gid > 0:
+                    known_by_gid[im_gid] = (attached_sess, idx_i)
             updated += 1
             synced_rows.append({"session_id": attached_sess["id"], "match": m, "action": "updated"})
         else:

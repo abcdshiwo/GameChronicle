@@ -52,6 +52,15 @@
     } catch { return false; }
   };
 
+  function _closeModalById(id) {
+    if (typeof window.closeModal === "function") {
+      window.closeModal(id);
+      return;
+    }
+    const bd = document.getElementById(id);
+    if (bd) bd.classList.remove("open");
+  }
+
   function _ensureModalRoot(id, modalClass, titleHtml, bodyHtml, footHtml = "") {
     let bd = document.getElementById(id);
     if (!bd) {
@@ -69,7 +78,7 @@
         </div>`;
       bd.addEventListener("click", (ev) => {
         if (ev.target === bd || ev.target.closest(`[data-vnext-close="${id}"]`)) {
-          bd.classList.remove("open");
+          _closeModalById(id);
         }
       });
       document.body.appendChild(bd);
@@ -80,13 +89,17 @@
     if (tEl && titleHtml !== undefined) tEl.innerHTML = titleHtml;
     if (bEl && bodyHtml !== undefined) bEl.innerHTML = bodyHtml;
     if (fEl && footHtml !== undefined && footHtml !== null) fEl.innerHTML = footHtml;
-    bd.classList.add("open");
+    if (typeof window.openModal === "function") window.openModal(id);
+    else bd.classList.add("open");
     return bd;
   }
 
-  function _closeModalById(id) {
-    const bd = document.getElementById(id);
-    if (bd) bd.classList.remove("open");
+  function _isRinneUnlockedSafe() {
+    try {
+      if (typeof window.gcIsRinneUnlocked === "function") return Boolean(window.gcIsRinneUnlocked());
+      if (typeof window.gcIsRinneAvailable === "function") return Boolean(window.gcIsRinneAvailable());
+      return Boolean(window.state && window.state.settings && window.state.settings.rinne_unlocked);
+    } catch { return false; }
   }
 
   // =========================================================================
@@ -105,11 +118,22 @@
     renderSeq: 0,
   };
 
+  const _tkImgCache = new Map();
+  let _tkQuoteTimer = 0;
+
   function _loadImage(src) {
-    return new Promise((resolve) => {
-      if (!src) { resolve(null); return; }
+    if (!src) return Promise.resolve(null);
+    if (_tkImgCache.has(src)) return _tkImgCache.get(src);
+    const prom = new Promise((resolve) => {
       let settled = false;
-      const finish = (res) => { if (!settled) { settled = true; clearTimeout(timer); resolve(res); } };
+      const finish = (res) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          if (!res) _tkImgCache.delete(src);
+          resolve(res);
+        }
+      };
       const timer = setTimeout(() => finish(null), 4000);
       const img = new Image();
       img.crossOrigin = "anonymous";
@@ -117,6 +141,9 @@
       img.onerror = () => finish(null);
       img.src = src;
     });
+    if (_tkImgCache.size > 48) _tkImgCache.clear();
+    _tkImgCache.set(src, prom);
+    return prom;
   }
 
   function _drawRoundedRect(ctx, x, y, w, h, r) {
@@ -750,10 +777,19 @@
       });
       const qInp = bd.querySelector("#vnextTkQuote");
       if (qInp) {
-        qInp.addEventListener("input", () => {
+        const scheduleQuoteRender = () => {
           _tkState.quote = qInp.value;
-          _renderTicketCanvas();
+          if (_tkQuoteTimer) clearTimeout(_tkQuoteTimer);
+          _tkQuoteTimer = setTimeout(() => {
+            _tkQuoteTimer = 0;
+            _renderTicketCanvas();
+          }, 120);
+        };
+        qInp.addEventListener("input", (ev) => {
+          if (ev && ev.isComposing) return;
+          scheduleQuoteRender();
         });
+        qInp.addEventListener("compositionend", () => scheduleQuoteRender());
       }
       bd.querySelectorAll("[data-tk-flag]").forEach((chip) => {
         chip.addEventListener("click", () => {
@@ -916,8 +952,9 @@
         perfect: { label: "👑 白金 / 全成就殿堂", color: "#ca8a04", order: 0 },
         completed: { label: "🏆 已通关收藏", color: "#0284c7", order: 1 },
         playing: { label: "🎮 正在游玩", color: "#16a34a", order: 2 },
-        wishlist: { label: "📌 计划玩 / 待拆封", color: "#7c3aed", order: 3 },
-        dropped: { label: "📦 搁置档案", color: "#64748b", order: 4 },
+        paused: { label: "⏸ 暂时搁置", color: "#d97706", order: 3 },
+        wishlist: { label: "📌 计划玩 / 待拆封", color: "#7c3aed", order: 4 },
+        dropped: { label: "📦 搁置档案", color: "#64748b", order: 5 },
       };
       const m = map[st] || { label: st, color: "#475569", order: 5 };
       return { key: st, ...m };
@@ -1022,13 +1059,13 @@
               ? `<div class="vnext-foil-seal seal-gold" title="全成就 / 白金金箔印章"><span>👑</span><span>白金</span></div>`
               : (isSilver ? `<div class="vnext-foil-seal seal-silver" title="已通关银章"><span>✓</span><span>通关</span></div>` : "");
             const onClick = libMergeMode ? `toggleLibMergeSelect(${g.id})` : `openGameDetail(${g.id})`;
-            const selStyle = libMergeMode && libMergeSelected.has(g.id) ? `outline:2.5px solid var(--accent);border-radius:8px;` : "";
+            const isSel = Boolean(libMergeMode && libMergeSelected.has(g.id));
             const hrs = `${_fmtH(item.displaySeconds)}h`;
 
             if (isSpine) {
               const pip = isGold ? `<span class="vnext-spine-pip seal-gold">👑</span>` : (isSilver ? `<span class="vnext-spine-pip seal-silver">✓</span>` : "");
               return `
-                <div class="vnext-spine ${sc.cls}" style="${selStyle}" onclick="${onClick}" title="${_esc(g.name)} · ${hrs}${g.gc_score ? ` · ${g.gc_rarity || ""} ${Math.round(g.gc_score)}` : ""}">
+                <div class="vnext-spine ${sc.cls}${isSel ? " merge-selected" : ""}" data-gid="${g.id}" onclick="${onClick}" title="${_esc(g.name)} · ${hrs}${g.gc_score ? ` · ${g.gc_rarity || ""} ${Math.round(g.gc_score)}` : ""}">
                   <span class="vnext-spine-tag">${_esc(sc.band.slice(0, 6))}</span>
                   <span class="vnext-spine-title">${_esc(g.name)}</span>
                   ${pip}
@@ -1036,7 +1073,7 @@
             }
 
             return `
-              <div class="vnext-case ${sc.cls}" style="${selStyle}" onclick="${onClick}" title="${_esc(g.name)} (${hrs})">
+              <div class="vnext-case ${sc.cls}${isSel ? " merge-selected" : ""}" data-gid="${g.id}" onclick="${onClick}" title="${_esc(g.name)} (${hrs})">
                 <div class="vnext-case-shell">
                   <div class="vnext-case-band">
                     <span>${_esc(sc.band)}</span>
@@ -1205,11 +1242,18 @@
   };
 
   window.gcRinneCheckTrackerUpdate = (st) => {
-    if (!st || !window.gcIsRinnePassiveEnabled()) return;
-    if (typeof window.gcIsRinneAvailable === "function" && !window.gcIsRinneAvailable()) return;
-    // Never interrupt while a game is actively running!
-    if (st.active_game) return;
+    if (!st || st.active_game) return;
     const ended = st.last_ended_session;
+    // Always refresh Dashboard Weekly Flag on ANY newly ended session (independent of Rinne unlock or 45m duration)
+    if (ended && ended.session_id) {
+      const flagSeenKey = "gc_flag_seen_end_sid";
+      if (_lsGet(flagSeenKey, "") !== String(ended.session_id)) {
+        _lsSet(flagSeenKey, String(ended.session_id));
+        if (typeof window.gcRefreshDashboardWeeklyFlag === "function") window.gcRefreshDashboardWeeklyFlag();
+      }
+    }
+    if (!window.gcIsRinnePassiveEnabled()) return;
+    if (typeof window.gcIsRinneAvailable === "function" && !window.gcIsRinneAvailable()) return;
     if (ended && ended.session_id && Number(ended.duration_seconds || 0) >= 2700) {
       const seenKey = "gc_rinne_seen_end_sid";
       if (_lsGet(seenKey, "") !== String(ended.session_id)) {
@@ -1225,8 +1269,6 @@
             ? `欢迎回来~ 刚才在《${ended.game_name}》里一口气投入了 ${hrsStr} 呢。快起身活动一下手腕、喝口温水，刚才那段打得顺手吗？`
             : `《${ended.game_name}》这局玩了 ${hrsStr}，历程已经稳稳记好啦。稍微歇口气吧~`,
         });
-        // Refresh weekly flag progress silently when a session finishes!
-        if (typeof window.gcRefreshDashboardWeeklyFlag === "function") window.gcRefreshDashboardWeeklyFlag();
       }
     }
   };
@@ -1407,14 +1449,15 @@
     const gamePlats = [...new Set(((window.state && window.state.games) || []).map((g) => g.platform).filter(Boolean))].sort();
     const plats = gamePlats.length ? gamePlats : presetPlats;
 
+    const rinneUnlocked = _isRinneUnlockedSafe();
     const activeHtml = active ? `
       <div class="vnext-flag-strip" style="margin-bottom:16px">
-        <div class="vnext-flag-cover" style="cursor:pointer" onclick="document.getElementById('vnextRescueModal').classList.remove('open');openGameDetail(${active.game_id})">
+        <div class="vnext-flag-cover" style="cursor:pointer" onclick="closeModal('vnextRescueModal');openGameDetail(${active.game_id})">
           ${active.cover_url ? `<img src="${_esc(active.cover_url)}" alt="" />` : `<div class="vnext-case-fallback">🎯</div>`}
         </div>
         <div class="vnext-flag-main">
           <div class="vnext-flag-title-row">
-            <span class="vnext-flag-badge">❄️ 进行中 · ${_esc(active.week_label)}</span>
+            <span class="vnext-flag-badge">${rinneUnlocked ? "❄️" : "🎯"} 进行中 · ${_esc(active.week_label)}</span>
             <strong>${_esc(active.game_name)}</strong>
             <span class="muted" style="font-size:12px">目标：${_esc(active.goal_label)}</span>
           </div>
@@ -1422,7 +1465,7 @@
           <div class="muted" style="font-size:12px">${_esc(active.progress_text)}</div>
         </div>
         <div class="row-inline" style="gap:6px;flex-wrap:wrap">
-          <button type="button" class="btn btn-sm btn-accent" onclick="gcCompleteWeeklyFlag()">❄️ 盖雪花章完成</button>
+          <button type="button" class="btn btn-sm btn-accent" onclick="gcCompleteWeeklyFlag()">${rinneUnlocked ? "❄️ 盖雪花章完成" : "🏅 打卡完成 Flag"}</button>
           <button type="button" class="btn btn-sm btn-ghost" onclick="gcAbandonWeeklyFlag()">换一款</button>
         </div>
       </div>` : "";
@@ -1434,11 +1477,11 @@
             return `
               <div class="vnext-rescue-card">
                 <div class="vnext-rc-head">
-                  <div class="vnext-rc-cov" onclick="document.getElementById('vnextRescueModal').classList.remove('open');openGameDetail(${p.id})">
+                  <div class="vnext-rc-cov" onclick="closeModal('vnextRescueModal');openGameDetail(${p.id})">
                     ${p.cover_url ? `<div class="vnext-era-card-bg" style="background-image:url('${_escCssUrl(p.cover_url)}')"></div><img src="${_esc(p.cover_url)}" alt="" />` : `<div class="vnext-case-fallback">${_esc(p.name.slice(0, 8))}</div>`}
                   </div>
                   <div style="flex:1;min-width:0">
-                    <div style="font-weight:800;font-size:13.5px;line-height:1.35;margin-bottom:4px;cursor:pointer" onclick="document.getElementById('vnextRescueModal').classList.remove('open');openGameDetail(${p.id})">${_esc(p.name)}</div>
+                    <div style="font-weight:800;font-size:13.5px;line-height:1.35;margin-bottom:4px;cursor:pointer" onclick="closeModal('vnextRescueModal');openGameDetail(${p.id})">${_esc(p.name)}</div>
                     <div class="muted" style="font-size:11.5px;margin-bottom:5px">${_esc(pTag)}${p.release_year ? ` · ${p.release_year}` : ""}</div>
                     <div class="row-inline" style="gap:5px;flex-wrap:wrap">
                       ${p.gc_score != null ? `<span class="badge badge-gold" style="font-size:10.5px">${_esc(p.gc_rarity || "评分")} ${Math.round(p.gc_score)}</span>` : ""}
@@ -1447,7 +1490,7 @@
                   </div>
                 </div>
                 <div class="vnext-rc-pitch">
-                  <strong style="color:#bae6fd">❄️ 凛音安利：</strong>${_esc(p.rinne_pitch)}
+                  <strong class="vnext-rc-pitch-lbl">${rinneUnlocked ? "❄️ 凛音安利：" : "✨ 精选推荐："}</strong>${_esc(p.rinne_pitch)}
                 </div>
                 <div class="vnext-rc-foot">
                   <select id="vnextGoalSel_${idx}" class="input input-sm" style="width:100%">
@@ -1456,7 +1499,7 @@
                     <option value="complete">🏆 本周直接通关</option>
                     <option value="ach_3">✨ 解锁 3 个新成就</option>
                   </select>
-                  <button type="button" class="btn btn-sm btn-accent" style="width:100%" onclick="gcClaimWeeklyFlag(${p.id}, ${idx})">❄️ 认领为本周 Flag</button>
+                  <button type="button" class="btn btn-sm btn-accent" style="width:100%" onclick="gcClaimWeeklyFlag(${p.id}, ${idx})">${rinneUnlocked ? "❄️ 认领为本周 Flag" : "🎯 认领为本周 Flag"}</button>
                 </div>
               </div>`;
           }).join("")}
@@ -1466,17 +1509,17 @@
     const medalsHtml = `
       <div class="vnext-medal-wall">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
-          <strong style="font-size:13px">❄️ 凛音雪花印章纪念墙（累计达成 ${fs.completed_total || 0} 次 · 跨越 ${fs.completed_weeks || 0} 周）</strong>
-          <span class="muted" style="font-size:11.5px">每次达成盖雪花章并奖励 +150 公会经验</span>
+          <strong style="font-size:13px">${rinneUnlocked ? "❄️ 凛音雪花印章纪念墙" : "🏅 每周 Flag 成就印章墙"}（累计达成 ${fs.completed_total || 0} 次 · 跨越 ${fs.completed_weeks || 0} 周）</strong>
+          <span class="muted" style="font-size:11.5px">每次达成盖专属纪念章并奖励 +150 公会经验</span>
         </div>
         <div class="vnext-medal-list">
           ${history.length
             ? history.slice(0, 12).map((m) => `
-                <div class="vnext-medal-chip" onclick="document.getElementById('vnextRescueModal').classList.remove('open');openGameDetail(${m.game_id})" title="完成于 ${_esc(m.completed_at)}">
-                  <span class="vnext-medal-stamp">${_esc(m.stamp || "❄️")}</span>
+                <div class="vnext-medal-chip" onclick="closeModal('vnextRescueModal');openGameDetail(${m.game_id})" title="完成于 ${_esc(m.completed_at)}">
+                  <span class="vnext-medal-stamp">${_esc(m.stamp || (rinneUnlocked ? "❄️" : "🏅"))}</span>
                   <span><strong>${_esc(m.game_name)}</strong> · ${_esc(m.week_label)} · ${_esc(m.goal_label)}</span>
                 </div>`).join("")
-            : `<span class="muted" style="font-size:12px">还没有盖过雪花章，认领你的第一个轻松周末 Flag 吧！</span>`}
+            : `<span class="muted" style="font-size:12px">还没有盖过纪念章，认领你的第一个轻松周末 Flag 吧！</span>`}
         </div>
       </div>
     `;
@@ -1515,11 +1558,12 @@
 
   window.openBacklogRescueModal = async (initialMood = "") => {
     if (initialMood) _rescueState.mood = initialMood;
+    const rinneUnlocked = _isRinneUnlockedSafe();
     _ensureModalRoot(
       "vnextRescueModal",
       "modal-lg vnext-rescue-modal",
       "🎯 反电子阳痿 · 周末轻通关计划（Backlog Rescue）",
-      `<div class="empty-state">凛音正在翻看你的游戏库挑选轻快高分佳作...</div>`,
+      `<div class="empty-state">${rinneUnlocked ? "凛音正在翻看你的游戏库挑选轻快高分佳作..." : "正在翻看你的游戏库挑选轻快高分佳作..."}</div>`,
       `<span class="muted" style="font-size:12px">告别选择瘫痪：挑一款无负担的佳作，轻松享受通关正反馈</span><div class="spacer"></div><button type="button" class="btn btn-ghost" data-vnext-close="vnextRescueModal">关闭</button>`
     );
     try {
@@ -1539,6 +1583,7 @@
   // FEATURE 5: Cross-Decades Game Galaxy (跨年代游戏人生星河)
   // =========================================================================
   let _galaxyPlayedOnly = false;
+  let _galaxyReqSeq = 0;
 
   function _buildPlatformEvolutionSvg(evo) {
     const rows = evo.platforms || [];
@@ -1567,14 +1612,14 @@
         accY -= bh;
         bars += `<rect x="${x.toFixed(1)}" y="${accY.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(1.5, bh).toFixed(1)}" fill="${colors[c] || "#64748b"}" rx="2"><title>${_esc(r.decade)} · ${_esc(c)}: ${pct}%</title></rect>`;
       });
-      bars += `<text x="${cx.toFixed(1)}" y="${H - 12}" text-anchor="middle" fill="#9fb0cc" font-size="11.5" font-weight="700">${_esc(r.decade)}</text>`;
-      bars += `<text x="${cx.toFixed(1)}" y="${padT - 5}" text-anchor="middle" fill="#cbd5e1" font-size="10">${r.total}款</text>`;
+      bars += `<text x="${cx.toFixed(1)}" y="${H - 12}" text-anchor="middle" fill="var(--text-muted, #9fb0cc)" font-size="11.5" font-weight="700">${_esc(r.decade)}</text>`;
+      bars += `<text x="${cx.toFixed(1)}" y="${padT - 5}" text-anchor="middle" fill="var(--text, #cbd5e1)" font-size="10">${r.total}款</text>`;
     });
 
     const legend = camps.map((c) => `<span><span class="vnext-evo-dot" style="background:${colors[c] || "#64748b"}"></span>${_esc(c)}</span>`).join("");
     return `
       <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block">
-        <line x1="${padL}" y1="${padT + plotH}" x2="${W - padR}" y2="${padT + plotH}" stroke="rgba(255,255,255,0.16)" />
+        <line x1="${padL}" y1="${padT + plotH}" x2="${W - padR}" y2="${padT + plotH}" stroke="var(--border-strong, rgba(148,163,184,0.32))" />
         ${bars}
       </svg>
       <div class="vnext-evo-legend">${legend}</div>
@@ -1601,8 +1646,8 @@
     for (let i = 0; i <= 4; i++) {
       const y = padT + plotH - (i / 4) * plotH;
       const val = Math.round((i / 4) * maxShare);
-      gridSvg += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="rgba(255,255,255,0.08)" />`;
-      gridSvg += `<text x="${padL - 6}" y="${(y + 3).toFixed(1)}" text-anchor="end" fill="#64748b" font-size="9.5">${val}%</text>`;
+      gridSvg += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="var(--border, rgba(148,163,184,0.18))" />`;
+      gridSvg += `<text x="${padL - 6}" y="${(y + 3).toFixed(1)}" text-anchor="end" fill="var(--text-muted, #64748b)" font-size="9.5">${val}%</text>`;
     }
 
     let linesSvg = "";
@@ -1623,7 +1668,7 @@
 
     rows.forEach((r, ri) => {
       const x = padL + (ri / Math.max(1, rows.length - 1)) * plotW;
-      linesSvg += `<text x="${x.toFixed(1)}" y="${H - 12}" text-anchor="middle" fill="#9fb0cc" font-size="11.5" font-weight="700">${_esc(r.decade)}</text>`;
+      linesSvg += `<text x="${x.toFixed(1)}" y="${H - 12}" text-anchor="middle" fill="var(--text-muted, #9fb0cc)" font-size="11.5" font-weight="700">${_esc(r.decade)}</text>`;
     });
 
     const legend = genres.map((gn, gi) => `<span><span class="vnext-evo-dot" style="background:${palette[gi % palette.length]}"></span>${_esc(gn)}</span>`).join("");
@@ -1637,6 +1682,7 @@
 
   window.openDecadesGalaxyModal = async (playedOnly = false) => {
     _galaxyPlayedOnly = Boolean(playedOnly);
+    const reqSeq = ++_galaxyReqSeq;
     const bd = _ensureModalRoot(
       "vnextGalaxyModal",
       "modal-lg vnext-galaxy-modal",
@@ -1647,6 +1693,7 @@
 
     try {
       const data = await _api(`/api/vnext/decades-galaxy?played_only=${_galaxyPlayedOnly ? "true" : "false"}`);
+      if (reqSeq !== _galaxyReqSeq) return;
       const sum = data.summary || {};
       const eras = data.eras || [];
       const tts = data.time_travel_gems || [];
@@ -1705,7 +1752,7 @@
               <div class="vnext-era-covers">
                 ${(e.featured_games || []).length
                   ? e.featured_games.map((g) => `
-                      <div class="vnext-era-card" onclick="document.getElementById('vnextGalaxyModal').classList.remove('open');openGameDetail(${g.id})" title="${_esc(g.name)} (${g.hours}h)">
+                      <div class="vnext-era-card" onclick="closeModal('vnextGalaxyModal');openGameDetail(${g.id})" title="${_esc(g.name)} (${g.hours}h)">
                         <div class="vnext-era-card-img">
                           ${g.cover_url ? `<div class="vnext-era-card-bg" style="background-image:url('${_escCssUrl(g.cover_url)}')"></div><img src="${_esc(g.cover_url)}" loading="lazy" alt="" />` : `<div class="vnext-case-fallback">${_esc(g.name.slice(0, 6))}</div>`}
                           ${g.release_year ? `<span class="vnext-era-yr">${g.release_year}</span>` : ""}
@@ -1723,7 +1770,7 @@
           <div class="muted" style="font-size:12px;margin-bottom:8px">你在当下重新拾起并沉迷其中的跨时代名作，共发掘 ${sum.time_travel_count} 款</div>
           <div class="vnext-tt-grid">
             ${tts.slice(0, 12).map((t) => `
-              <div class="vnext-tt-card" onclick="document.getElementById('vnextGalaxyModal').classList.remove('open');openGameDetail(${t.id})">
+              <div class="vnext-tt-card" onclick="closeModal('vnextGalaxyModal');openGameDetail(${t.id})">
                 <div class="vnext-tt-cov">
                   ${t.cover_url ? `<div class="vnext-era-card-bg" style="background-image:url('${_escCssUrl(t.cover_url)}')"></div><img src="${_esc(t.cover_url)}" loading="lazy" alt="" />` : `<div class="vnext-case-fallback">⏳</div>`}
                 </div>
@@ -1749,6 +1796,7 @@
       `;
       bd.querySelector(".vnext-m-body").innerHTML = bodyHtml;
     } catch (e) {
+      if (reqSeq !== _galaxyReqSeq) return;
       bd.querySelector(".vnext-m-body").innerHTML = `<div class="empty-state">加载失败：${_esc(e.message || e)}</div>`;
     }
   };
@@ -1780,19 +1828,6 @@
       window.gcRefreshDashboardWeeklyFlag();
       _checkLateNightSleepNudge();
     }, 1400);
-
-    // 4. ESC closes the topmost open vNext modal cleanly
-    document.addEventListener("keydown", (ev) => {
-      if (ev.key !== "Escape") return;
-      for (const mid of ["vnextTicketModal", "vnextRescueModal", "vnextGalaxyModal"]) {
-        const el = document.getElementById(mid);
-        if (el && el.classList.contains("open")) {
-          el.classList.remove("open");
-          ev.stopPropagation();
-          break;
-        }
-      }
-    });
   }
 
   if (document.readyState === "loading") {

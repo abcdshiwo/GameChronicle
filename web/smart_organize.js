@@ -63,6 +63,10 @@
             <input type="checkbox" id="soAiMerge" />
             <div><b>AI 多平台合并</b><span>多路并发识别同一游戏的多平台版本，分析完由你确认后才合并</span></div>
           </label>
+          <label class="so-opt so-ai" style="background:rgba(16,185,129,0.06);border-color:rgba(16,185,129,0.24)">
+            <input type="checkbox" id="soBatchWebSearch" />
+            <div><b>批量补分时开启联网搜索 <em style="background:rgba(16,185,129,0.18);color:#34d399">关闭可省 70%~90%</em></b><span>默认关闭（省钱模式）：使用极简思考 + 12 款/批，不产生高价联网搜索费；仅需实时联网核查最新冷门作时再勾选</span></div>
+          </label>
           <div class="so-scope">
             <span class="muted">范围</span>
             <label><input type="radio" name="soScope" value="pending" checked /> 仅未整理的</label>
@@ -148,11 +152,12 @@
       const warn = document.getElementById("soAiWarn");
       if (warn) warn.style.display = hasAi ? "none" : "";
       const defaultChecked = new Set(["soAiTags", "soAiRatings", "soAiAliases", "soAiDescriptions"]);
-      ["soAiTags", "soAiRatings", "soAiAliases", "soAiDescriptions", "soAiMerge"].forEach((id) => {
+      ["soAiTags", "soAiRatings", "soAiAliases", "soAiDescriptions", "soAiMerge", "soBatchWebSearch"].forEach((id) => {
         const el = document.getElementById(id);
         if (!el) return;
         el.disabled = !hasAi;
         if (!hasAi) el.checked = false;
+        else if (id === "soBatchWebSearch") el.checked = Boolean(s.batch_web_search);
         else if (hadAiPrev === false && defaultChecked.has(id)) el.checked = true;
         const wrap = el.closest(".so-opt");
         if (wrap) wrap.classList.toggle("so-disabled", !hasAi);
@@ -182,6 +187,7 @@
     const aiDescriptions = Boolean(document.getElementById("soAiDescriptions")?.checked);
     const autoLaunch = Boolean(document.getElementById("soAutoLaunch")?.checked);
     const aiMerge = Boolean(document.getElementById("soAiMerge")?.checked);
+    const batchWebSearch = Boolean(document.getElementById("soBatchWebSearch")?.checked);
     const scope = (document.querySelector('input[name="soScope"]:checked') || {}).value || "pending";
     const workers = Number(document.getElementById("soWorkers")?.value || 8);
     if (!platform && !aiTags && !aiRatings && !aiAliases && !aiDescriptions && !autoLaunch && !aiMerge) { toast("请至少勾选一项", true); return; }
@@ -203,6 +209,7 @@
             auto_launch: autoLaunch,
             scope,
             workers,
+            batch_web_search: batchWebSearch,
           }),
         });
         if (res && res.task && attachSubmittedTask(res.task, true)) {
@@ -237,6 +244,7 @@
     if (advance) stepIdx = Math.min(getSteps().length - 1, stepIdx + 1);
     renderStep();
   }
+  window.gcOnSmartOrganizeClosed = () => resumeOnboardingIfPaused(false);
 
   function hasAiKeyConfigured() {
     const s = (window.state && window.state.settings) || {};
@@ -357,14 +365,14 @@
         ? {
             icon: "❄️", title: "随时陪伴你的雪窗伙伴「凛音」",
             target: "#btnSidebarSecret3D", fallbackTarget: "#btnSidebarOnboarding",
-            action: { label: "🪟 推开雪窗", secondary: true, fn: () => { if (typeof window.openSecret3DCompanion === "function") window.openSecret3DCompanion(); } },
+            action: { label: "🪟 推开雪窗", secondary: true, fn: () => { finish(); if (typeof window.openSecret3DCompanion === "function") window.openSecret3DCompanion(); } },
             body: `以后我就会在左侧栏的 <b>「❄️ 雪窗」</b> 里随时等你啦！你可以切换桌面透明挂件、开启极简单行聊天框，或用原声语音 / AI 实时通话边打游戏边闲聊。
               <div class="gco-sub">💡 随时可以点击左侧栏 <b>「🧭 新人导览教程」</b> 重看这份导览，也可以在「设置与 AI」里管理雪窗开关与静默陪伴感应。</div>`,
           }
         : {
             icon: "🏆", title: "RPG 冒险者公会、命运扭蛋与隐藏彩蛋",
             target: "#btnSidebarGuild", fallbackTarget: "#btnSidebarOnboarding",
-            action: { label: "🪪 打开公会卡", secondary: true, fn: () => { if (typeof window.openGuildCardModal === "function") window.openGuildCardModal(); } },
+            action: { label: "🪪 打开公会卡", secondary: true, fn: () => { finish(); if (typeof window.openGuildCardModal === "function") window.openGuildCardModal(); } },
             body: `在左侧栏随时可以打开 <b>「🪪 公会卡」</b> 查看你的 RPG 等级、六维雷达图与 200+ 称号成就图鉴，也能用 <b>「🎰 命运扭蛋」</b> 随机挑出今晚的开坑游戏。
               <div class="gco-sub">✨ 随着游玩历程与站内探索不断累积，系统里还埋藏着数个神秘隐藏彩蛋与隐藏成就等待发掘……以后随时可点 <b>「🧭 新人导览教程」</b> 重看这份导览。</div>`,
           },

@@ -852,14 +852,22 @@
       }
     }
 
-    // 11. Safety Fallback for Ultra-Ambient Tracks (phase-locked pulse using tracked beats)
+    // 11. Safety Fallback for Ultra-Ambient Tracks (phase-locked pulse using tracked beats, skipping existing/busy slots)
     if (notes.length < Math.max(8, Math.floor(dur * 0.55))) {
       let l = 0;
       for (let b = 0; b < beats.length; b++) {
         const bt = beats[b];
         if (bt < 0.35 || bt > dur - 0.55) continue;
-        notes.push({ lane: l % LANES, time: Number(bt.toFixed(4)), div: 4, judged: false });
-        l = (l + 1) % LANES;
+        if (notes.some((ex) => Math.abs(ex.time - bt) < cfg.minGapSec)) continue;
+        let chosenLane = -1;
+        for (let tries = 0; tries < LANES; tries++) {
+          const cand = (l + tries) % LANES;
+          if (bt >= laneBusyUntil[cand]) { chosenLane = cand; break; }
+        }
+        if (chosenLane < 0) continue;
+        notes.push({ lane: chosenLane, time: Number(bt.toFixed(4)), div: 4, judged: false });
+        laneBusyUntil[chosenLane] = bt + cfg.laneGapSec;
+        l = (chosenLane + 1) % LANES;
       }
     }
 

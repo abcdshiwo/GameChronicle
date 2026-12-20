@@ -7,10 +7,11 @@ data/
 .env
 .env.*
 
-# Virtual environments & caches
+# Virtual environments, bundled portable runtime & caches
 .venv/
 venv/
 env/
+runtime/
 tmp/
 __pycache__/
 *.py[cod]

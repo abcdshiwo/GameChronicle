@@ -82,14 +82,18 @@ _LIB_CTX_LOCK = threading.Lock()
 _LIB_CTX_CACHE: dict[str, Any] | None = None
 _LIB_CTX_TS: float = 0.0
 _LIB_CTX_TTL: float = 45.0
+_CHAT_GAMES_CACHE: list[dict[str, Any]] | None = None
+_CHAT_GAMES_TS: float = 0.0
 
 
 def invalidate_library_context() -> None:
     """Clear the cached library context (and live voice-expiry DB snapshot) so the next call refreshes immediately."""
-    global _LIB_CTX_CACHE, _LIB_CTX_TS
+    global _LIB_CTX_CACHE, _LIB_CTX_TS, _CHAT_GAMES_CACHE, _CHAT_GAMES_TS
     with _LIB_CTX_LOCK:
         _LIB_CTX_CACHE = None
         _LIB_CTX_TS = 0.0
+        _CHAT_GAMES_CACHE = None
+        _CHAT_GAMES_TS = 0.0
     baker_mod = sys.modules.get("app.rinne_voice_baker")
     if baker_mod is not None and hasattr(baker_mod, "invalidate_live_db_snapshot"):
         try:
@@ -239,7 +243,7 @@ def fetch_ephemeral_ai_lines(count: int = 6) -> list[dict[str, Any]]:
     """
     try:
         settings = db.get_all_settings()
-        if not bool(settings.get("rinne_ai_mode", False)):
+        if not bool(settings.get("rinne_enabled", True)) or not bool(settings.get("rinne_ai_mode", False)):
             return []
 
         cfg = ai_service._resolve_provider(settings, tier="vision")
@@ -396,14 +400,65 @@ def _ascii_word_in_msg(token: str, msg: str) -> bool:
     return re.search(rf"(?<![a-z0-9]){re.escape(token)}(?![a-z0-9])", msg) is not None
 
 
+def _get_cached_chat_games() -> list[dict[str, Any]]:
+    """Lightweight 45s cached game metadata projection for chat matching (no disk os.path.exists scans)."""
+    global _CHAT_GAMES_CACHE, _CHAT_GAMES_TS
+    now = time.monotonic()
+    with _LIB_CTX_LOCK:
+        if _CHAT_GAMES_CACHE is not None and (now - _CHAT_GAMES_TS) < _LIB_CTX_TTL:
+            return _CHAT_GAMES_CACHE
+    rows: list[dict[str, Any]] = []
+    try:
+        with db.get_db() as conn:
+            raw_rows = conn.execute(
+                """
+                SELECT g.id, g.name, g.platform, g.status, g.rating, g.gc_score,
+                       g.aliases_json, g.genres_json, g.platform_playtime_seconds,
+                       COALESCE((SELECT SUM(duration_seconds) FROM sessions s WHERE s.game_id = g.id), 0) AS rec_sec,
+                       COALESCE((SELECT SUM(playtime_seconds) FROM game_editions e WHERE e.game_id = g.id), 0) AS ed_sec
+                FROM games g
+                """
+            ).fetchall()
+        for r in raw_rows:
+            try:
+                aliases = json.loads(r["aliases_json"] or "[]")
+                if not isinstance(aliases, list):
+                    aliases = []
+            except Exception:
+                aliases = []
+            try:
+                genres = json.loads(r["genres_json"] or "[]")
+                if not isinstance(genres, list):
+                    genres = []
+            except Exception:
+                genres = []
+            tot_sec = max(int(r["platform_playtime_seconds"] or 0), int(r["rec_sec"] or 0), int(r["ed_sec"] or 0))
+            rows.append({
+                "id": int(r["id"]),
+                "name": str(r["name"] or ""),
+                "platform": str(r["platform"] or ""),
+                "status": str(r["status"] or ""),
+                "rating": r["rating"],
+                "gc_score": r["gc_score"],
+                "aliases": aliases,
+                "genres": genres,
+                "total_seconds": tot_sec,
+            })
+        with _LIB_CTX_LOCK:
+            _CHAT_GAMES_CACHE = rows
+            _CHAT_GAMES_TS = time.monotonic()
+    except Exception:
+        return []
+    return rows
+
+
 def _match_mentioned_games(user_msg: str, limit: int = 4) -> list[str]:
     """Find specific games from the user's real DB mentioned in their chat message for grounded answers."""
     msg = (user_msg or "").strip().lower()
     if len(msg) < 2:
         return []
-    try:
-        games = db.list_games(slim=True)
-    except Exception:
+    games = _get_cached_chat_games()
+    if not games:
         return []
 
     hits: list[tuple[int, dict[str, Any]]] = []
@@ -977,6 +1032,18 @@ def chat_with_rinne_audio(
                 grounding_sources.append(t_str)
     if not grounding_sources and search_queries_g:
         grounding_sources.extend(f"Google: {q[:38]}" for q in search_queries_g[:4])
+
+    usage_g = data_raw.get("usageMetadata") or {}
+    tok_in_g = int(usage_g.get("promptTokenCount") or 0)
+    tok_cand_g = int(usage_g.get("candidatesTokenCount") or 0)
+    tok_thought_g = int(usage_g.get("thoughtsTokenCount") or 0)
+    ai_service._record_llm_usage(
+        tokens_in=tok_in_g,
+        tokens_out=tok_cand_g + tok_thought_g,
+        tokens_thought=tok_thought_g,
+        search_used=bool(grounding_sources or search_queries_g),
+        model=model,
+    )
 
     now_ts = time.time()
     reply: dict[str, Any] = {

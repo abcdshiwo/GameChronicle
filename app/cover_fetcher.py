@@ -1441,7 +1441,8 @@ def _resolve_retro_english_aliases_ai(
             cfg = ai_service._resolve_provider(settings, tier="writer")
         if cfg.get("requires_key", True) and not cfg.get("api_key"):
             return result
-        use_search = ai_service.provider_supports_native_search(cfg)
+        cfg = ai_service.cap_batch_thinking(cfg, "MINIMAL")
+        use_search = bool(settings.get("ai_batch_web_search", False) and ai_service.provider_supports_native_search(cfg))
 
         dirty = False
         for off in range(0, len(missing), 25):

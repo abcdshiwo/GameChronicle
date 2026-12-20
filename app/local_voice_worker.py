@@ -41,16 +41,25 @@ for _stream in (sys.stdout, sys.stderr):
         except Exception:
             pass
 
-# Route HuggingFace model weights cleanly into GameChronicle/data/local_tts/hf_cache (never C:\)
+# Route HuggingFace / PyTorch / ModelScope caches & temp cleanly into GameChronicle/data/local_tts (never C:\)
 _REPO_ROOT = Path(__file__).resolve().parent.parent
-_DEFAULT_HF_CACHE = _REPO_ROOT / "data" / "local_tts" / "hf_cache"
-_DEFAULT_HF_CACHE.mkdir(parents=True, exist_ok=True)
+_LOCAL_TTS_ROOT = _REPO_ROOT / "data" / "local_tts"
+_DEFAULT_HF_CACHE = _LOCAL_TTS_ROOT / "hf_cache"
+_DEFAULT_TMP_DIR = _LOCAL_TTS_ROOT / "tmp"
+for _d in (_DEFAULT_HF_CACHE, _DEFAULT_TMP_DIR):
+    _d.mkdir(parents=True, exist_ok=True)
 _ALLOWED_REF_DIRS = (
     (_REPO_ROOT / "web" / "mascots").resolve(),
     (_REPO_ROOT / "data" / "voice_refs").resolve(),
 )
 os.environ.setdefault("HF_HOME", str(_DEFAULT_HF_CACHE))
 os.environ.setdefault("HUGGINGFACE_HUB_CACHE", str(_DEFAULT_HF_CACHE / "hub"))
+os.environ.setdefault("TORCH_HOME", str(_LOCAL_TTS_ROOT / "torch_cache"))
+os.environ.setdefault("XDG_CACHE_HOME", str(_LOCAL_TTS_ROOT / "xdg_cache"))
+os.environ.setdefault("MODELSCOPE_CACHE", str(_LOCAL_TTS_ROOT / "modelscope_cache"))
+os.environ.setdefault("TMP", str(_DEFAULT_TMP_DIR))
+os.environ.setdefault("TEMP", str(_DEFAULT_TMP_DIR))
+os.environ.setdefault("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
@@ -69,14 +78,35 @@ def _validate_ref_audio_path(raw: str, required: bool = False) -> Path | None:
         raise FileNotFoundError(f"参考音色文件不存在: {p}")
     return p
 
+import hmac
 import numpy as np
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel
 import uvicorn
 
 # Suppress noisy sox binary warning if python-sox is imported transitively by qwen_tts
 os.environ.setdefault("SOX_SILENCE", "1")
+
+_K32_PID: Any = None
+
+
+def _get_k32_pid() -> Any:
+    global _K32_PID
+    if _K32_PID is not None:
+        return _K32_PID
+    import ctypes
+    from ctypes import wintypes
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    k32.GetExitCodeProcess.restype = wintypes.BOOL
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    k32.CloseHandle.restype = wintypes.BOOL
+    _K32_PID = k32
+    return k32
 
 
 def _pid_alive(pid: int) -> bool:
@@ -85,18 +115,20 @@ def _pid_alive(pid: int) -> bool:
     try:
         if os.name == "nt":
             import ctypes
+            from ctypes import wintypes
             PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
             STILL_ACTIVE = 259
-            h = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+            k32 = _get_k32_pid()
+            h = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
             if not h:
                 return False
             try:
-                code = ctypes.c_ulong(0)
-                if ctypes.windll.kernel32.GetExitCodeProcess(h, ctypes.byref(code)):
-                    return code.value == STILL_ACTIVE
+                code = wintypes.DWORD(0)
+                if k32.GetExitCodeProcess(h, ctypes.byref(code)):
+                    return int(code.value) == STILL_ACTIVE
                 return False
             finally:
-                ctypes.windll.kernel32.CloseHandle(h)
+                k32.CloseHandle(h)
         os.kill(pid, 0)
         return True
     except Exception:
@@ -567,14 +599,14 @@ class _VoiceEngine:
         self._dual_graph: _DualGraphRunner | None = None
         self._dual_graph_failed: bool = False
         self._prompt_cache: dict[tuple[str, int, str, bool, str], Any] = {}
-        self._device: str = "cpu"
+        self._device: str = "cuda:0"
+        self._device_detected: bool = False
         self._gpu_name: str = ""
         self._last_used: float = 0.0
         self._busy: bool = False
         self._unload_requested: bool = False
         self._load_error: str = ""
         self._cached_vram_mb: int = 0
-        self._detect_device()
 
     def _is_06b(self) -> bool:
         return "0.6b" in (self.model_id or "").lower()
@@ -637,26 +669,23 @@ class _VoiceEngine:
             pass
 
     def _detect_device(self) -> None:
-        try:
-            import torch
-            if torch.cuda.is_available():
-                self._device = "cuda:0"
-                self._gpu_name = torch.cuda.get_device_name(0)
-                total_gb = torch.cuda.get_device_properties(0).total_memory / (1024**3)
-                # Auto-step down to 0.6B-Base on smaller GPUs (< 6.5 GB VRAM) if user left default
-                if total_gb < 6.5 and self.model_id == "Qwen/Qwen3-TTS-12Hz-1.7B-Base":
-                    self.model_id = "Qwen/Qwen3-TTS-12Hz-0.6B-Base"
-            else:
-                self._device = "cpu"
-                self._gpu_name = ""
-                if self.model_id == "Qwen/Qwen3-TTS-12Hz-1.7B-Base":
-                    self.model_id = "Qwen/Qwen3-TTS-12Hz-0.6B-Base"
-        except Exception:
+        if self._device_detected:
+            return
+        import torch
+        if not torch.cuda.is_available():
             self._device = "cpu"
+            self._gpu_name = ""
+            self._device_detected = True
+            self._load_error = "未检测到可用 CUDA GPU（本地声线模型严格要求 NVIDIA CUDA 环境）"
+            raise RuntimeError(self._load_error)
+        self._device = "cuda:0"
+        self._gpu_name = torch.cuda.get_device_name(0)
+        self._device_detected = True
 
     def _ensure_loaded_locked(self) -> Any:
         if self._model is not None:
             return self._model
+        self._detect_device()
         import torch
         from qwen_tts import Qwen3TTSModel
 
@@ -1010,6 +1039,18 @@ class WarmupReq(BaseModel):
 
 def create_app(engine: _VoiceEngine, server_ref: list[Any]) -> FastAPI:
     wapp = FastAPI(title="GameChronicle Local Voice Clone Worker")
+    expected_token = (os.environ.get("GC_WORKER_TOKEN") or "").strip()
+
+    @wapp.middleware("http")
+    async def _worker_auth_and_csrf_guard(request: Request, call_next):
+        # Strictly reject cross-origin / browser-initiated requests against internal loopback worker
+        if request.headers.get("origin") or request.headers.get("sec-fetch-site"):
+            return Response(content='{"detail":"forbidden browser origin"}', status_code=403, media_type="application/json")
+        if expected_token:
+            got = (request.headers.get("x-worker-token") or "").strip()
+            if not got or not hmac.compare_digest(got, expected_token):
+                return Response(content='{"detail":"unauthorized worker request"}', status_code=403, media_type="application/json")
+        return await call_next(request)
 
     @wapp.get("/health")
     async def health() -> dict[str, Any]:

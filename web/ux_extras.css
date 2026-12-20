@@ -1,7 +1,8 @@
 /* ===== 智能整理弹窗 ===== */
 .gc-menu-item-hero { font-weight: 800; color: var(--accent) !important; }
 .so-body { display: flex; flex-direction: column; gap: 10px; }
-.so-stats { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
+.so-stats { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; }
+@media (max-width: 520px) { .so-stats { grid-template-columns: repeat(3, 1fr); } }
 .so-stats > div {
   background: var(--bg-inset); border: 1px solid var(--border); border-radius: 10px;
   padding: 8px 4px; text-align: center; display: flex; flex-direction: column; gap: 2px;

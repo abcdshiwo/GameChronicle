@@ -149,49 +149,52 @@ def search_web_context(
     has_cjk = bool(re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", q))
     all_items: list[dict[str, str]] = []
     try:
-        with httpx.Client(**kw) as client:
-            tasks = [
-                ("bing", lambda: _fetch_bing_news_rss(client, q, limit=5)),
-                ("wiki1", lambda: _fetch_wikipedia_search(client, q, lang="zh" if has_cjk else "en", limit=3)),
-                ("gnews", lambda: _fetch_google_news_rss(client, q, limit=4)),
-            ]
-            if not has_cjk:
-                tasks.append(("wiki2", lambda: _fetch_wikipedia_search(client, q, lang="zh", limit=2)))
-            bucket: dict[str, list[dict[str, str]]] = {}
-            ex = ThreadPoolExecutor(max_workers=len(tasks), thread_name_prefix="gc-websearch")
-            timed_out = False
+        def _run_with_client(fn):
+            with httpx.Client(**kw) as cli:
+                return fn(cli)
+
+        tasks = [
+            ("bing", lambda: _run_with_client(lambda cli: _fetch_bing_news_rss(cli, q, limit=5))),
+            ("wiki1", lambda: _run_with_client(lambda cli: _fetch_wikipedia_search(cli, q, lang="zh" if has_cjk else "en", limit=3))),
+            ("gnews", lambda: _run_with_client(lambda cli: _fetch_google_news_rss(cli, q, limit=4))),
+        ]
+        if not has_cjk:
+            tasks.append(("wiki2", lambda: _run_with_client(lambda cli: _fetch_wikipedia_search(cli, q, lang="zh", limit=2))))
+        bucket: dict[str, list[dict[str, str]]] = {}
+        ex = ThreadPoolExecutor(max_workers=len(tasks), thread_name_prefix="gc-websearch")
+        timed_out = False
+        try:
+            futs = {ex.submit(fn): name for name, fn in tasks}
             try:
-                futs = {ex.submit(fn): name for name, fn in tasks}
-                try:
-                    for fut in as_completed(futs, timeout=5.2):
-                        name = futs[fut]
-                        try:
-                            bucket[name] = fut.result() or []
-                        except Exception:
-                            bucket[name] = []
-                except TimeoutError:
-                    timed_out = True
-                    for f in futs:
-                        f.cancel()
-            finally:
-                ex.shutdown(wait=not timed_out, cancel_futures=timed_out)
-            # Interleave completed news + encyclopedia results even if one slow source timed out
-            ordered = (
-                bucket.get("bing", [])[:3]
-                + bucket.get("wiki1", [])[:2]
-                + bucket.get("gnews", [])[:3]
-                + bucket.get("bing", [])[3:]
-                + bucket.get("wiki2", [])[:2]
-            )
-            seen_t: set[str] = set()
-            for it in ordered:
-                tk = re.sub(r"[\W_]+", "", (it.get("title") or "").lower())[:36]
-                if not tk or tk in seen_t:
-                    continue
-                seen_t.add(tk)
-                all_items.append(it)
-                if len(all_items) >= max_results:
-                    break
+                for fut in as_completed(futs, timeout=5.2):
+                    name = futs[fut]
+                    try:
+                        bucket[name] = fut.result() or []
+                    except Exception:
+                        bucket[name] = []
+            except TimeoutError:
+                timed_out = True
+                for f in futs:
+                    f.cancel()
+        finally:
+            ex.shutdown(wait=not timed_out, cancel_futures=timed_out)
+        # Interleave completed news + encyclopedia results even if one slow source timed out
+        ordered = (
+            bucket.get("bing", [])[:3]
+            + bucket.get("wiki1", [])[:2]
+            + bucket.get("gnews", [])[:3]
+            + bucket.get("bing", [])[3:]
+            + bucket.get("wiki2", [])[:2]
+        )
+        seen_t: set[str] = set()
+        for it in ordered:
+            tk = re.sub(r"[\W_]+", "", (it.get("title") or "").lower())[:36]
+            if not tk or tk in seen_t:
+                continue
+            seen_t.add(tk)
+            all_items.append(it)
+            if len(all_items) >= max_results:
+                break
     except Exception:
         pass
 

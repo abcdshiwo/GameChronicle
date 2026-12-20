@@ -1,14 +1,26 @@
 Option Explicit
 
-Dim WshShell, fso, baseDir, pyw, py, spDir, batPath, args, i, q, cmd, envProc
+Dim WshShell, fso, baseDir, rtPyw, rtPy, rtSp, venvPyw, venvPy, venvSp, launchPy, batPath, args, i, q, cmd, envProc
 Set WshShell = CreateObject("WScript.Shell")
 Set fso = CreateObject("Scripting.FileSystemObject")
 
+Function HasCoreDeps(spDir)
+    HasCoreDeps = fso.FolderExists(spDir & "\fastapi") _
+                  And fso.FolderExists(spDir & "\uvicorn") _
+                  And fso.FolderExists(spDir & "\PIL") _
+                  And fso.FolderExists(spDir & "\win32") _
+                  And fso.FolderExists(spDir & "\imageio_ffmpeg") _
+                  And fso.FolderExists(spDir & "\edge_tts")
+End Function
+
 q = Chr(34)
 baseDir = fso.GetParentFolderName(WScript.ScriptFullName)
-pyw = baseDir & "\.venv\Scripts\pythonw.exe"
-py = baseDir & "\.venv\Scripts\python.exe"
-spDir = baseDir & "\.venv\Lib\site-packages"
+rtPyw = baseDir & "\runtime\pythonw.exe"
+rtPy = baseDir & "\runtime\python.exe"
+rtSp = baseDir & "\runtime\Lib\site-packages"
+venvPyw = baseDir & "\.venv\Scripts\pythonw.exe"
+venvPy = baseDir & "\.venv\Scripts\python.exe"
+venvSp = baseDir & "\.venv\Lib\site-packages"
 batPath = baseDir & "\start_gamechronicle.bat"
 
 args = ""
@@ -25,23 +37,31 @@ envProc.Remove "PYTHONPATH"
 WshShell.CurrentDirectory = baseDir
 On Error GoTo 0
 
-If (fso.FileExists(pyw) Or fso.FileExists(py)) _
-   And fso.FolderExists(spDir & "\fastapi") _
-   And fso.FolderExists(spDir & "\uvicorn") _
-   And fso.FolderExists(spDir & "\PIL") _
-   And fso.FolderExists(spDir & "\win32") _
-   And fso.FolderExists(spDir & "\imageio_ffmpeg") _
-   And fso.FolderExists(spDir & "\edge_tts") Then
-    If Not fso.FileExists(pyw) Then
-        pyw = py
+launchPy = ""
+' Priority 1: Bundled portable runtime (Release package — zero Python install)
+If (fso.FileExists(rtPyw) Or fso.FileExists(rtPy)) And HasCoreDeps(rtSp) Then
+    If fso.FileExists(rtPyw) Then
+        launchPy = rtPyw
+    Else
+        launchPy = rtPy
     End If
-    cmd = q & pyw & q & " " & q & baseDir & "\main.py" & q & args
+' Priority 2: Local virtual environment (.venv — dev or legacy install)
+ElseIf (fso.FileExists(venvPyw) Or fso.FileExists(venvPy)) And HasCoreDeps(venvSp) Then
+    If fso.FileExists(venvPyw) Then
+        launchPy = venvPyw
+    Else
+        launchPy = venvPy
+    End If
+End If
+
+If launchPy <> "" Then
+    cmd = q & launchPy & q & " " & q & baseDir & "\main.py" & q & args
     WshShell.Run cmd, 0, False
 ElseIf fso.FileExists(batPath) Then
     cmd = "cmd.exe /c " & q & q & batPath & q & args & q
     WshShell.Run cmd, 1, False
 Else
-    MsgBox "GameChronicle virtual environment (.venv) is not initialized and start_gamechronicle.bat was not found." & vbCrLf & _
-           "Please install Python 3.11+ and run start_gamechronicle.bat.", _
+    MsgBox "GameChronicle runtime is not initialized and start_gamechronicle.bat was not found." & vbCrLf & _
+           "Please re-extract the official Release archive or run start_gamechronicle.bat.", _
            vbExclamation, "GameChronicle"
 End If

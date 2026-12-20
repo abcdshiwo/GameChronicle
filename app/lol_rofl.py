@@ -78,8 +78,12 @@ def parse_rofl_raw(path: str | Path) -> dict[str, Any]:
                         header_game_version = m_v.group(1).decode("ascii", errors="ignore")
 
             # Last 4 bytes store little-endian uint32 metadata JSON byte length
-            f.seek(file_size - 4)
-            tail_len = struct.unpack("<I", f.read(4))[0]
+            if file_size >= 8:
+                f.seek(file_size - 4)
+                tail_b = f.read(4)
+                tail_len = struct.unpack("<I", tail_b)[0] if len(tail_b) == 4 else 0
+            else:
+                tail_len = 0
             if 16 <= tail_len <= min(file_size - 4, 8 * 1024 * 1024):
                 f.seek(file_size - 4 - tail_len)
                 raw_meta = f.read(tail_len)
@@ -145,7 +149,11 @@ def parse_rofl_raw(path: str | Path) -> dict[str, Any]:
     else:
         players_raw = []
 
-    if not isinstance(players_raw, list) or not players_raw:
+    if isinstance(players_raw, list):
+        players_raw = [p for p in players_raw if isinstance(p, dict)]
+    else:
+        players_raw = []
+    if not players_raw:
         raise ValueError(f"{fp.name} 未包含有效玩家战绩数据")
 
     game_version = str(meta_obj.get("gameVersion") or header_game_version or "").strip()
@@ -507,19 +515,31 @@ def scan_local_rofl_summary(extra_dir: str = "", limit: int = 30) -> dict[str, A
                         files.append(fp)
         except Exception:
             continue
-    files.sort(key=lambda p: p.stat().st_mtime if p.exists() else 0.0, reverse=True)
+    def _safe_stat_info(p: Path) -> tuple[float, int] | None:
+        try:
+            st = p.stat()
+            return float(st.st_mtime), int(st.st_size)
+        except OSError:
+            return None
+
+    file_rows: list[tuple[Path, float, int]] = []
+    for fp in files:
+        info = _safe_stat_info(fp)
+        if info is not None:
+            file_rows.append((fp, info[0], info[1]))
+    file_rows.sort(key=lambda row: row[1], reverse=True)
     return {
         "dirs": [str(d) for d in dirs],
         "default_dir": str(dirs[0]) if dirs else "",
-        "total_count": len(files),
+        "total_count": len(file_rows),
         "files": [
             {
                 "path": str(fp.resolve()),
                 "name": fp.name,
-                "size": fp.stat().st_size,
-                "mtime": datetime.fromtimestamp(fp.stat().st_mtime).strftime("%Y-%m-%d %H:%M"),
+                "size": sz,
+                "mtime": datetime.fromtimestamp(mt).strftime("%Y-%m-%d %H:%M"),
             }
-            for fp in files[: max(1, min(100, int(limit or 30)))]
+            for fp, mt, sz in file_rows[: max(1, min(100, int(limit or 30)))]
         ],
     }
 
@@ -606,17 +626,52 @@ def import_rofl_files_to_game(
     targets: list[Path] = []
     seen_paths: set[str] = set()
 
+    def _is_safe_local_rofl_path(raw_str: str) -> bool:
+        s = (raw_str or "").strip().strip('"')
+        if not s:
+            return False
+        # Reject Windows UNC/SMB network paths (\\server\share, //server/share, \\?\UNC\...)
+        if s.startswith("\\\\") or s.startswith("//"):
+            return False
+        if os.name == "nt":
+            if len(s) < 3 or not s[0].isalpha() or s[1] != ":" or s[2] not in ("\\", "/"):
+                return False
+        return True
+
+    def _safe_mtime(p: Path) -> float:
+        try:
+            return float(p.stat().st_mtime)
+        except OSError:
+            return 0.0
+
     def _add_path(p: Path) -> None:
-        if p.is_file() and p.suffix.lower() == ".rofl":
-            key = str(p.resolve()).lower()
-            if key not in seen_paths:
-                seen_paths.add(key)
-                targets.append(p.resolve())
+        try:
+            resolved = p.resolve()
+            if not _is_safe_local_rofl_path(str(resolved)):
+                return
+            if resolved.is_file() and resolved.suffix.lower() == ".rofl":
+                key = str(resolved).lower()
+                if key not in seen_paths:
+                    seen_paths.add(key)
+                    targets.append(resolved)
+        except OSError:
+            return
 
     for raw_p in (file_paths or []):
-        p = Path(str(raw_p).strip().strip('"'))
-        if p.is_dir():
-            for child in sorted(p.glob("*.rofl"), key=lambda x: x.stat().st_mtime, reverse=True):
+        cleaned = str(raw_p).strip().strip('"')
+        if not _is_safe_local_rofl_path(cleaned):
+            raise ValueError("仅支持本地磁盘上的 .rofl 文件或目录，不允许访问网络共享路径 (UNC)")
+        p = Path(cleaned)
+        try:
+            is_dir = p.is_dir()
+        except OSError:
+            is_dir = False
+        if is_dir:
+            try:
+                children = sorted(p.glob("*.rofl"), key=_safe_mtime, reverse=True)
+            except OSError:
+                children = []
+            for child in children:
                 _add_path(child)
         else:
             _add_path(p)
@@ -650,10 +705,17 @@ def import_rofl_files_to_game(
         pref_puuids |= c_puuids
 
     dd = _load_ddragon_zh_maps()
-    parsed_matches = [
-        build_rofl_match(raw, preferred_names=pref_names, preferred_puuids=pref_puuids, dd=dd)
-        for raw in raw_items
-    ]
+    parsed_matches: list[dict[str, Any]] = []
+    for raw in raw_items:
+        try:
+            parsed_matches.append(
+                build_rofl_match(raw, preferred_names=pref_names, preferred_puuids=pref_puuids, dd=dd)
+            )
+        except Exception as exc:
+            errors.append({"file": str(raw.get("file_name") or "unknown.rofl"), "error": str(exc)})
+    if not parsed_matches:
+        first_err = errors[0]["error"] if errors else "回放战绩构建失败"
+        raise ValueError(first_err)
 
     existing_sessions = db.list_sessions(game_id=game_id, limit=400)
     known_match_ids: dict[str, tuple[dict[str, Any], int]] = {}
@@ -734,15 +796,23 @@ def import_rofl_files_to_game(
                     break
 
         if attached_sess:
+            from app.lol_live import _find_overlapping_live_index
+
             cur_list = list(attached_sess.get("matches") or [])
-            cur_list.append(m)
+            live_idx = _find_overlapping_live_index(cur_list, m)
+            if live_idx >= 0:
+                cur_list[live_idx] = m
+            else:
+                cur_list.append(m)
             db.update_session(attached_sess["id"], {"match_data": cur_list})
             attached_sess["matches"] = cur_list
-            new_idx = len(cur_list) - 1
-            if mid:
-                known_match_ids[mid] = (attached_sess, new_idx)
-            if gid_int > 0:
-                known_by_gid[gid_int] = (attached_sess, new_idx)
+            for idx_i, item_m in enumerate(cur_list):
+                im_mid = str(item_m.get("match_id") or "")
+                if im_mid:
+                    known_match_ids[im_mid] = (attached_sess, idx_i)
+                im_gid = int(item_m.get("game_id") or 0)
+                if im_gid > 0:
+                    known_by_gid[im_gid] = (attached_sess, idx_i)
             if rpath_low:
                 known_rofl_paths.add(rpath_low)
             updated += 1
@@ -800,15 +870,24 @@ def _reorient_match_for_player(match: dict[str, Any], target_name: str = "", tar
     old_team = str(old_me.get("team") or "")
     new_team = str(chosen.get("team") or "")
     switched_side = bool(old_team and new_team and old_team != new_team)
-    switched_player = (str(old_me.get("name") or "").lower() != str(chosen.get("name") or "").lower())
+    old_puuid = str(old_me.get("puuid") or "").strip().lower()
+    new_puuid = str(chosen.get("puuid") or "").strip().lower()
+    if old_puuid and new_puuid:
+        switched_player = old_puuid != new_puuid
+    else:
+        switched_player = (str(old_me.get("name") or "").strip().lower() != str(chosen.get("name") or "").strip().lower())
 
     updated = dict(match)
     updated["me"] = chosen
     updated["me_inferred"] = True
     updated["my_team"] = [p for p in all_players if str(p.get("team") or "") == new_team]
     updated["enemy_team"] = [p for p in all_players if str(p.get("team") or "") != new_team]
-    if str(updated.get("result") or "") != "Remake":
-        updated["result"] = "Win" if chosen.get("win") else "Lose"
+    cur_res = str(updated.get("result") or "")
+    if cur_res != "Remake":
+        if "win" in chosen:
+            updated["result"] = "Win" if chosen.get("win") else "Lose"
+        elif switched_side and cur_res in ("Win", "Lose"):
+            updated["result"] = "Lose" if cur_res == "Win" else "Win"
 
     updated["lane_opponent"] = build_lane_opponent(chosen, updated["enemy_team"])
     if not updated["lane_opponent"]:
@@ -828,7 +907,7 @@ def _reorient_match_for_player(match: dict[str, Any], target_name: str = "", tar
 
     # If perspective switched to another player on an LCU match, player-specific timeline fields no longer match
     if switched_player and updated.get("source") in ("lcu", "lcu+rofl"):
-        for k in ("timeline_curve", "build_order", "skill_order", "combat_positions"):
+        for k in ("timeline_curve", "build_order", "skill_order", "combat_positions", "events"):
             updated.pop(k, None)
 
     return updated
@@ -840,6 +919,7 @@ def switch_match_perspective(
     player_name: str = "",
     player_puuid: str = "",
     save_default: bool = True,
+    match_index: int | None = None,
 ) -> dict[str, Any]:
     """Switch the 'me' perspective of a stored match (especially .rofl) and optionally propagate default."""
     from app import db
@@ -850,10 +930,15 @@ def switch_match_perspective(
 
     matches = list(sess.get("matches") or [])
     target_idx = -1
-    for i, m in enumerate(matches):
-        if str(m.get("match_id") or "") == str(match_id or "") or (not match_id and i == 0):
-            target_idx = i
-            break
+    if match_id:
+        for i, m in enumerate(matches):
+            if str(m.get("match_id") or "") == str(match_id):
+                target_idx = i
+                break
+    if target_idx < 0 and match_index is not None and 0 <= int(match_index) < len(matches):
+        target_idx = int(match_index)
+    if target_idx < 0 and not match_id and matches:
+        target_idx = 0
     if target_idx < 0:
         raise ValueError("未找到对应的对局记录")
 

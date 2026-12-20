@@ -15,6 +15,9 @@ from datetime import datetime
 from typing import Any, Callable
 
 
+_CURRENT_TASK_LOCAL = threading.local()
+
+
 def _now_iso() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
@@ -70,10 +73,75 @@ class TaskManager:
         self._lock = threading.RLock()
         self._tasks: dict[str, dict[str, Any]] = {}
         self._cancel_events: dict[str, threading.Event] = {}
+        self._event_to_tid: dict[int, str] = {}
         self._futures: dict[str, Future[Any]] = {}
         self._order: list[str] = []
         self._max_history = max_history
         self._pool = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="gc-bg-task")
+
+    def get_current_task_id(self) -> str | None:
+        tid = getattr(_CURRENT_TASK_LOCAL, "task_id", None)
+        return str(tid) if tid else None
+
+    def bind_current_task(self, task_id: str | None) -> str | None:
+        prev = getattr(_CURRENT_TASK_LOCAL, "task_id", None)
+        _CURRENT_TASK_LOCAL.task_id = str(task_id) if task_id else None
+        return str(prev) if prev else None
+
+    def record_ai_usage(
+        self,
+        *,
+        tokens_in: int = 0,
+        tokens_out: int = 0,
+        tokens_thought: int = 0,
+        search_used: bool = False,
+        model: str = "",
+        cancel_event: Any = None,
+    ) -> None:
+        """Attribute an LLM call's token & search consumption to the active background task (thread-safe)."""
+        with self._lock:
+            tid: str | None = None
+            if cancel_event is not None:
+                tid = self._event_to_tid.get(id(cancel_event))
+            if not tid:
+                tid = getattr(_CURRENT_TASK_LOCAL, "task_id", None)
+            if not tid:
+                running_ids = [
+                    xid for xid in self._order
+                    if (self._tasks.get(xid) or {}).get("status") == "running"
+                ]
+                if len(running_ids) == 1:
+                    tid = running_ids[0]
+            if not tid:
+                return
+            t = self._tasks.get(tid)
+            if not t:
+                return
+            u = t.setdefault(
+                "ai_usage",
+                {
+                    "calls": 0,
+                    "tokens_in": 0,
+                    "tokens_out": 0,
+                    "tokens_thought": 0,
+                    "search_calls": 0,
+                    "models": [],
+                },
+            )
+            u["calls"] = int(u.get("calls") or 0) + 1
+            u["tokens_in"] = int(u.get("tokens_in") or 0) + max(0, int(tokens_in or 0))
+            u["tokens_out"] = int(u.get("tokens_out") or 0) + max(0, int(tokens_out or 0))
+            u["tokens_thought"] = int(u.get("tokens_thought") or 0) + max(0, int(tokens_thought or 0))
+            if search_used:
+                u["search_calls"] = int(u.get("search_calls") or 0) + 1
+            m_clean = str(model or "").strip()
+            if m_clean:
+                ms = list(u.get("models") or [])
+                if m_clean not in ms:
+                    ms.append(m_clean)
+                    u["models"] = ms[:4]
+            t["_heartbeat_ts"] = time.monotonic()
+            t["updated_at"] = _now_iso()
 
     def submit(
         self,
@@ -94,7 +162,17 @@ class TaskManager:
                 for existing_id in self._order:
                     et = self._tasks.get(existing_id)
                     if et and et["status"] in ("queued", "running") and et.get("dedup_key") == dkey:
-                        if not et.get("cancel_requested") or kind in ("app_update", "app_rollback", "platform_sync", "ai_merge_apply"):
+                        if not et.get("cancel_requested") or kind in (
+                            "app_update",
+                            "app_rollback",
+                            "platform_sync",
+                            "ai_merge_apply",
+                            "rinne_model_dl",
+                            "rinne_asr_install",
+                            "rinne_voice_bake",
+                            "rinne_dynamic_bake",
+                            "rinne_voice_pack_install",
+                        ):
                             snap = self._snapshot_locked(et)
                             snap["deduplicated"] = True
                             return snap
@@ -122,6 +200,14 @@ class TaskManager:
                 "warning_count": 0,
                 "failed_ids": [],
                 "retry_kind": "",
+                "ai_usage": {
+                    "calls": 0,
+                    "tokens_in": 0,
+                    "tokens_out": 0,
+                    "tokens_thought": 0,
+                    "search_calls": 0,
+                    "models": [],
+                },
                 "created_at": now,
                 "updated_at": now,
                 "finished_at": "",
@@ -130,6 +216,7 @@ class TaskManager:
             }
             self._tasks[tid] = task
             self._cancel_events[tid] = cancel_ev
+            self._event_to_tid[id(cancel_ev)] = tid
             self._order.insert(0, tid)
             self._trim_locked()
             snapshot = self._snapshot_locked(task)
@@ -147,6 +234,7 @@ class TaskManager:
 
         def _runner() -> None:
             reporter = TaskReporter(self, tid, cancel_ev)
+            prev_tid = self.bind_current_task(tid)
             try:
                 if cancel_ev.is_set():
                     _mark_cancelled()
@@ -194,6 +282,7 @@ class TaskManager:
                             t["finished_at"] = _now_iso()
                             t["updated_at"] = t["finished_at"]
             finally:
+                self.bind_current_task(prev_tid)
                 with self._lock:
                     t = self._tasks.get(tid)
                     if t and t["status"] in ("queued", "running"):
@@ -205,6 +294,7 @@ class TaskManager:
                         t["finished_at"] = _now_iso()
                         t["updated_at"] = t["finished_at"]
                     self._cancel_events.pop(tid, None)
+                    self._event_to_tid.pop(id(cancel_ev), None)
                     self._futures.pop(tid, None)
                     self._trim_locked()
 
@@ -240,6 +330,8 @@ class TaskManager:
                 t["finished_at"] = now
                 t["updated_at"] = now
                 self._cancel_events.pop(task_id, None)
+                if ev is not None:
+                    self._event_to_tid.pop(id(ev), None)
                 self._futures.pop(task_id, None)
                 self._trim_locked()
             else:
@@ -305,6 +397,12 @@ class TaskManager:
             snap["warnings"] = list(snap["warnings"])
         if isinstance(snap.get("failed_ids"), list):
             snap["failed_ids"] = list(snap["failed_ids"])
+        if isinstance(snap.get("ai_usage"), dict):
+            u_src = snap["ai_usage"]
+            snap["ai_usage"] = {
+                **u_src,
+                "models": list(u_src.get("models") or []),
+            }
         if task.get("status") == "running":
             snap["elapsed_seconds"] = max(0, int(now_ts - st_ts))
             snap["stalled_seconds"] = max(0, int(now_ts - hb_ts))

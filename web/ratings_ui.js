@@ -394,9 +394,362 @@
     if (typeof window.renderCollectionsBar === "function") window.renderCollectionsBar();
   }
 
-  /* ---------- 游戏库：排序 & 稀有度筛选 ---------- */
+  /* ---------- 游戏库：多条件极简排序 & 稀有度筛选 ---------- */
   const RANK = { UR: 7, SSR: 6, SR: 5, R: 4, N: 3, C: 2, D: 1 };
   window.gcRarityRank = (r) => RANK[r] || 0;
+
+  const SORT_FIELDS = [
+    { key: "recent",       label: "最近游玩", short: "最近", ico: "🕒", defDir: "desc" },
+    { key: "time",         label: "游玩时长", short: "时长", ico: "⏱️", defDir: "desc" },
+    { key: "score",        label: "综合评分", short: "评分", ico: "⭐", defDir: "desc" },
+    { key: "rating",       label: "个人打分", short: "打分", ico: "❤️", defDir: "desc" },
+    { key: "year",         label: "发售年份", short: "年份", ico: "📅", defDir: "desc" },
+    { key: "ach",          label: "成就进度", short: "成就%", ico: "🏆", defDir: "desc" },
+    { key: "ach_count",    label: "成就解锁", short: "成就数", ico: "🏅", defDir: "desc" },
+    { key: "rare_ach",     label: "稀有成就", short: "稀有", ico: "💎", defDir: "desc" },
+    { key: "sessions",     label: "游玩次数", short: "次数", ico: "🎮", defDir: "desc" },
+    { key: "shots",        label: "截图数量", short: "截图", ico: "📷", defDir: "desc" },
+    { key: "added",        label: "入库时间", short: "入库", ico: "📥", defDir: "desc" },
+    { key: "first_played", label: "首次游玩", short: "首玩", ico: "🌱", defDir: "desc" },
+    { key: "platform",     label: "平台归类", short: "平台", ico: "🕹️", defDir: "asc"  },
+    { key: "name",         label: "名称",     short: "名称", ico: "🔤", defDir: "asc"  },
+    { key: "random",       label: "随机漫游", short: "随机", ico: "🎲", defDir: "desc" },
+  ];
+  const SORT_FIELD_MAP = new Map(SORT_FIELDS.map((f) => [f.key, f]));
+  const SORT_PRESETS = [
+    { label: "⏱ 时长 → 评分", rules: [{ key: "time", dir: "desc" }, { key: "score", dir: "desc" }] },
+    { label: "⭐ 评分 → 年份", rules: [{ key: "score", dir: "desc" }, { key: "year", dir: "desc" }] },
+    { label: "📅 年份 → 评分", rules: [{ key: "year", dir: "desc" }, { key: "score", dir: "desc" }] },
+    { label: "📌 未玩高分",    rules: [{ key: "time", dir: "asc" },  { key: "score", dir: "desc" }] },
+  ];
+  const DEFAULT_SORT_RULES = [{ key: "recent", dir: "desc" }];
+  const _lsGet = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
+  const _lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch { } };
+  const _lsDel = (k) => { try { localStorage.removeItem(k); } catch { } };
+
+  let _sortRules = [...DEFAULT_SORT_RULES];
+  let _randomSeed = ((Date.now() ^ (Math.random() * 0x7fffffff)) >>> 0) || 1337;
+  let _sortPopEl = null;
+
+  function _normKey(k) {
+    const raw = String(k || "").trim();
+    if (!raw) return "recent";
+    return SORT_FIELD_MAP.has(raw) ? raw : "recent";
+  }
+
+  function _normalizeRules(arr) {
+    const out = [];
+    const seen = new Set();
+    for (const item of (Array.isArray(arr) ? arr : [])) {
+      if (!item || typeof item !== "object") continue;
+      const key = _normKey(item.key);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const meta = SORT_FIELD_MAP.get(key);
+      const dir = item.dir === "asc" ? "asc" : (item.dir === "desc" ? "desc" : meta.defDir);
+      out.push({ key, dir });
+      if (key === "random" || out.length >= 3) break;
+    }
+    return out.length ? out : [{ key: "recent", dir: "desc" }];
+  }
+
+  function _loadSortRules() {
+    const rawJson = _lsGet("gc_gameSortRules");
+    if (rawJson) {
+      try {
+        _sortRules = _normalizeRules(JSON.parse(rawJson));
+        return;
+      } catch { }
+    }
+    // Migrate legacy single-key preference cleanly
+    const oldK = _lsGet("gc_gameSortKey");
+    const oldD = _lsGet("gc_gameSortDir");
+    if (oldK || oldD) {
+      const k = _normKey(oldK);
+      const meta = SORT_FIELD_MAP.get(k);
+      const d = oldD === "asc" || oldD === "desc" ? oldD : meta.defDir;
+      _sortRules = [{ key: k, dir: d }];
+    } else {
+      _sortRules = [{ key: "recent", dir: "desc" }];
+    }
+  }
+
+  function _saveSortRules() {
+    _lsSet("gc_gameSortRules", JSON.stringify(_sortRules));
+    const p = _sortRules[0] || DEFAULT_SORT_RULES[0];
+    _lsSet("gc_gameSortKey", p.key === "recent" ? "" : p.key);
+    _lsSet("gc_gameSortDir", p.dir);
+  }
+  _loadSortRules();
+
+  window.gcHasCustomSort = () => {
+    if (_sortRules.length !== 1) return true;
+    const r0 = _sortRules[0];
+    return r0.key !== "recent" || r0.dir !== "desc";
+  };
+
+  function _syncSortTriggerUi() {
+    const trig = document.getElementById("btnGameSortMenu");
+    const valBox = document.getElementById("gameSortTriggerVal");
+    const dirBtn = document.getElementById("btnGameSortDir");
+    const r0 = _sortRules[0] || DEFAULT_SORT_RULES[0];
+    const m0 = SORT_FIELD_MAP.get(r0.key) || SORT_FIELDS[0];
+    const isMulti = _sortRules.length > 1;
+    const isCustom = window.gcHasCustomSort();
+
+    if (valBox) {
+      if (!isMulti) {
+        valBox.innerHTML = `<span class="ps-ico ps-ico-em">${m0.ico}</span><span class="ps-lbl">${_e(m0.label)}</span>`;
+      } else {
+        const chain = _sortRules.map((r) => (SORT_FIELD_MAP.get(r.key) || SORT_FIELDS[0]).short).join(" → ");
+        valBox.innerHTML = `<span class="ps-ico ps-ico-em">${m0.ico}</span><span class="ps-lbl">${_e(chain)}</span><span class="gc-sort-badge">${_sortRules.length}</span>`;
+      }
+    }
+    if (trig) {
+      trig.classList.toggle("is-filtered", isCustom);
+      trig.classList.toggle("is-multi", isMulti);
+      const desc = _sortRules.map((r, i) => {
+        const fm = SORT_FIELD_MAP.get(r.key) || SORT_FIELDS[0];
+        const arrow = r.key === "random" ? "🎲" : (r.dir === "asc" ? "↑" : "↓");
+        return `${i + 1}. ${fm.label} ${arrow}`;
+      }).join("  →  ");
+      trig.title = `排序规则：${desc}（点击调整或添加多条件排序）`;
+    }
+    if (dirBtn) {
+      if (r0.key === "random") {
+        dirBtn.dataset.dir = "desc";
+        dirBtn.textContent = "🎲";
+        dirBtn.title = "点击重新随机洗牌";
+      } else {
+        dirBtn.dataset.dir = r0.dir;
+        dirBtn.textContent = r0.dir === "asc" ? "↑" : "↓";
+        dirBtn.title = r0.dir === "asc"
+          ? `主排序「${m0.label}」：升序（点击切换降序）`
+          : `主排序「${m0.label}」：降序（点击切换升序）`;
+      }
+    }
+  }
+
+  function _applySortChange(reRender = true) {
+    _saveSortRules();
+    _syncSortTriggerUi();
+    if (_sortPopEl && _sortPopEl.classList.contains("open")) _renderSortPopover();
+    if (reRender) {
+      if (window.state) window.state.gamesPage = 1;
+      if (typeof renderGamesGrid === "function") renderGamesGrid();
+    }
+  }
+
+  window.gcResetLibrarySort = (reRender = false) => {
+    _sortRules = [{ key: "recent", dir: "desc" }];
+    _lsDel("gc_gameSortRules");
+    _lsDel("gc_gameSortKey");
+    _lsSet("gc_gameSortDir", "desc");
+    _syncSortTriggerUi();
+    if (_sortPopEl && _sortPopEl.classList.contains("open")) _renderSortPopover();
+    if (reRender) {
+      if (window.state) window.state.gamesPage = 1;
+      if (typeof renderGamesGrid === "function") renderGamesGrid();
+    }
+  };
+
+  function _presetsEqual(a, b) {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (a[i].key !== b[i].key || a[i].dir !== b[i].dir) return false;
+    }
+    return true;
+  }
+
+  function _ensureSortPopover() {
+    if (_sortPopEl) return _sortPopEl;
+    const pop = document.createElement("div");
+    pop.className = "gc-sort-pop";
+    pop.id = "gcSortPopover";
+    pop.setAttribute("role", "dialog");
+    pop.setAttribute("aria-label", "游戏库排序选项");
+    document.body.appendChild(pop);
+    _sortPopEl = pop;
+    return pop;
+  }
+
+  function _positionSortPopover() {
+    const trig = document.getElementById("btnGameSortMenu");
+    if (!trig || !_sortPopEl) return;
+    const rect = trig.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const pw = _sortPopEl.offsetWidth || 332;
+    const ph = _sortPopEl.offsetHeight || 280;
+    let left = rect.left;
+    if (left + pw > vw - 10) left = Math.max(10, rect.right - pw);
+    _sortPopEl.style.left = `${Math.round(left)}px`;
+    const spaceBelow = vh - rect.bottom - 12;
+    const spaceAbove = rect.top - 12;
+    if (spaceBelow < ph && spaceAbove > spaceBelow) {
+      _sortPopEl.style.top = "auto";
+      _sortPopEl.style.bottom = `${Math.round(vh - rect.top + 6)}px`;
+    } else {
+      _sortPopEl.style.bottom = "auto";
+      _sortPopEl.style.top = `${Math.round(rect.bottom + 6)}px`;
+    }
+  }
+
+  function _closeSortPopover() {
+    if (!_sortPopEl) return;
+    _sortPopEl.classList.remove("open");
+    const trig = document.getElementById("btnGameSortMenu");
+    if (trig) trig.setAttribute("aria-expanded", "false");
+  }
+
+  function _renderSortPopover() {
+    const pop = _ensureSortPopover();
+    const r0 = _sortRules[0] || DEFAULT_SORT_RULES[0];
+    const usedKeys = new Set(_sortRules.map((r) => r.key));
+    const canAddMore = _sortRules.length < 3 && r0.key !== "random";
+
+    const presetsHtml = SORT_PRESETS.map((p, idx) => {
+      const act = _presetsEqual(_sortRules, p.rules) ? " active" : "";
+      return `<button type="button" class="gc-sort-preset-btn${act}" data-sp-preset="${idx}">${_e(p.label)}</button>`;
+    }).join("");
+
+    const gridHtml = SORT_FIELDS.map((f) => {
+      const act = r0.key === f.key ? " active" : "";
+      return `<button type="button" class="gc-sort-chip${act}" data-sp-primary="${f.key}" title="按${_e(f.label)}排序"><span>${f.ico}</span><span>${_e(f.label)}</span></button>`;
+    }).join("");
+
+    let secHtml = "";
+    if (_sortRules.length > 1) {
+      const rows = _sortRules.slice(1).map((rule, i) => {
+        const idx = i + 1;
+        const opts = SORT_FIELDS.filter((f) => f.key !== "random" && (f.key === rule.key || !usedKeys.has(f.key)))
+          .map((f) => `<option value="${f.key}"${f.key === rule.key ? " selected" : ""}>${f.ico} ${_e(f.label)}</option>`)
+          .join("");
+        return `
+          <div class="gc-sort-sec-row" data-sp-row="${idx}">
+            <span class="gc-sort-sec-tag">第 ${idx + 1} 级</span>
+            <select class="gc-sort-sec-sel" data-native-select="1" data-sp-sec-key="${idx}">${opts}</select>
+            <button type="button" class="gc-sort-mini-btn" data-sp-sec-dir="${idx}" title="切换升降序">${rule.dir === "asc" ? "↑" : "↓"}</button>
+            <button type="button" class="gc-sort-mini-btn" data-sp-sec-del="${idx}" title="移除该级排序">×</button>
+          </div>`;
+      }).join("");
+      secHtml = `<div class="gc-sort-sep"></div><div class="gc-sort-sec-lbl"><span>次级排序（同值时生效）</span></div><div class="gc-sort-sec-list">${rows}</div>`;
+    }
+
+    const addBtn = canAddMore
+      ? `<button type="button" class="gc-sort-link-btn" data-sp-add="1">+ 添加${_sortRules.length === 1 ? "次级排序" : "第 3 级排序"}</button>`
+      : `<span class="muted" style="font-size:11px">${r0.key === "random" ? "随机模式可点 🎲 重新洗牌" : "已达 3 级组合上限"}</span>`;
+    const resetBtn = window.gcHasCustomSort()
+      ? `<button type="button" class="gc-sort-link-btn muted" data-sp-reset="1">恢复默认</button>`
+      : "";
+
+    pop.innerHTML = `
+      <div class="gc-sort-sec-lbl"><span>常用组合</span></div>
+      <div class="gc-sort-presets">${presetsHtml}</div>
+      <div class="gc-sort-sep"></div>
+      <div class="gc-sort-sec-lbl"><span>主排序</span><span class="muted" style="font-weight:400">同值自动按次级排</span></div>
+      <div class="gc-sort-grid">${gridHtml}</div>
+      ${secHtml}
+      <div class="gc-sort-sep"></div>
+      <div class="gc-sort-foot">${addBtn}${resetBtn}</div>
+    `;
+
+    pop.querySelectorAll("[data-sp-preset]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const preset = SORT_PRESETS[Number(btn.dataset.spPreset)];
+        if (!preset) return;
+        _sortRules = preset.rules.map((r) => ({ ...r }));
+        _applySortChange(true);
+        _closeSortPopover();
+      });
+    });
+
+    pop.querySelectorAll("[data-sp-primary]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const k = btn.dataset.spPrimary;
+        const meta = SORT_FIELD_MAP.get(k);
+        if (!meta) return;
+        if (k === "random") {
+          _randomSeed = ((_randomSeed * 1664525 + 1013904223 + Date.now()) >>> 0) || 1;
+          _sortRules = [{ key: "random", dir: "desc" }];
+          _applySortChange(true);
+          _closeSortPopover();
+          return;
+        }
+        if (_sortRules[0] && _sortRules[0].key === k) {
+          _sortRules[0].dir = _sortRules[0].dir === "asc" ? "desc" : "asc";
+        } else {
+          const rest = _sortRules.slice(1).filter((r) => r.key !== k && r.key !== "random");
+          _sortRules = [{ key: k, dir: meta.defDir }, ...rest].slice(0, 3);
+        }
+        _applySortChange(true);
+        if (_sortRules.length === 1) _closeSortPopover();
+      });
+    });
+
+    pop.querySelectorAll("[data-sp-sec-key]").forEach((sel) => {
+      sel.addEventListener("change", (e) => {
+        e.stopPropagation();
+        const idx = Number(sel.dataset.spSecKey);
+        const k = _normKey(sel.value);
+        const meta = SORT_FIELD_MAP.get(k);
+        if (_sortRules[idx] && meta) {
+          _sortRules[idx] = { key: k, dir: meta.defDir };
+          _sortRules = _normalizeRules(_sortRules);
+          _applySortChange(true);
+        }
+      });
+    });
+
+    pop.querySelectorAll("[data-sp-sec-dir]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const idx = Number(btn.dataset.spSecDir);
+        if (_sortRules[idx]) {
+          _sortRules[idx].dir = _sortRules[idx].dir === "asc" ? "desc" : "asc";
+          _applySortChange(true);
+        }
+      });
+    });
+
+    pop.querySelectorAll("[data-sp-sec-del]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const idx = Number(btn.dataset.spSecDel);
+        _sortRules.splice(idx, 1);
+        _sortRules = _normalizeRules(_sortRules);
+        _applySortChange(true);
+        _positionSortPopover();
+      });
+    });
+
+    const addEl = pop.querySelector("[data-sp-add]");
+    if (addEl) {
+      addEl.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (_sortRules.length >= 3) return;
+        const used = new Set(_sortRules.map((r) => r.key));
+        const preferred = ["score", "year", "time", "recent", "rating", "ach", "name"];
+        const nextKey = preferred.find((k) => !used.has(k)) || SORT_FIELDS.find((f) => f.key !== "random" && !used.has(f.key))?.key;
+        if (!nextKey) return;
+        const meta = SORT_FIELD_MAP.get(nextKey);
+        _sortRules.push({ key: nextKey, dir: meta ? meta.defDir : "desc" });
+        _applySortChange(true);
+        _positionSortPopover();
+      });
+    }
+
+    const resEl = pop.querySelector("[data-sp-reset]");
+    if (resEl) {
+      resEl.addEventListener("click", (e) => {
+        e.stopPropagation();
+        window.gcResetLibrarySort(true);
+        _closeSortPopover();
+      });
+    }
+  }
 
   window.gcLibRarityPass = (g) => {
     const sel = document.getElementById("gameFilterRarity");
@@ -408,20 +761,51 @@
   };
 
   window.gcSortDisplayList = (list) => {
-    const sel = document.getElementById("gameSortKey");
-    const dirBtn = document.getElementById("btnGameSortDir");
-    const k = sel ? sel.value : "";
-    const asc = dirBtn ? dirBtn.dataset.dir === "asc" : false;
-    const mul = asc ? -1 : 1;
+    const rules = _sortRules.length ? _sortRules : DEFAULT_SORT_RULES;
 
     const bestScore = (it) => (it.members || []).reduce((acc, m) => Math.max(acc, m.gc_score == null ? -1 : Number(m.gc_score)), -1);
+    const bestRating = (it) => (it.members || []).reduce((acc, m) => Math.max(acc, (m.rating != null && Number(m.rating) > 0) ? Number(m.rating) : -1), -1);
     const bestYear = (it) => (it.members || []).reduce((acc, m) => Math.max(acc, Number(m.release_year || 0)), 0);
     const bestAchPct = (it) => (it.members || []).reduce((acc, m) => {
       const t = Number(m.achievements_total || 0);
       const u = Number(m.achievements_unlocked || 0);
       return t > 0 ? Math.max(acc, u / t + u * 1e-6) : acc;
     }, -1);
-    const cmpNullLast = (va, vb, missing) => {
+    const bestAchCount = (it) => (it.members || []).reduce((acc, m) => {
+      const t = Number(m.achievements_total || 0);
+      const u = Number(m.achievements_unlocked || 0);
+      return (t > 0 || u > 0) ? Math.max(acc, u) : acc;
+    }, -1);
+    const bestRareAch = (it) => (it.members || []).reduce((acc, m) => {
+      const r = Number(m.rare_achievements || 0);
+      return r > 0 ? Math.max(acc, r) : acc;
+    }, -1);
+    const maxCreated = (it) => (it.members || []).reduce((acc, m) => {
+      const s = String(m.created_at || "");
+      return s > acc ? s : acc;
+    }, "");
+    const firstPlayed = (it) => {
+      let best = "";
+      for (const m of (it.members || [])) {
+        const candidates = [m.platform_first_played];
+        for (const ed of (m.editions || [])) candidates.push(ed.first_played);
+        for (const c of candidates) {
+          const s = String(c || "").trim();
+          if (s && (!best || s < best)) best = s;
+        }
+      }
+      return best;
+    };
+    const platKey = (it) => {
+      const p = String(it.focusPlatform || (it.primary && it.primary.platform) || "");
+      const sub = String(it.focusSub || (it.primary && it.primary.sub_platform) || "");
+      return sub ? `${p}/${sub}` : p;
+    };
+    const randHash = (it) => {
+      const id = Number((it.primary && it.primary.id) || 0) ^ _randomSeed;
+      return Math.imul(id ^ (id >>> 16), 2246822519) >>> 0;
+    };
+    const cmpNumMissingLast = (va, vb, missing, mul) => {
       const aMiss = va === missing;
       const bMiss = vb === missing;
       if (aMiss && bMiss) return 0;
@@ -429,22 +813,66 @@
       if (bMiss) return -1;
       return (vb - va) * mul;
     };
+    const cmpStrMissingLast = (sa, sb, mul) => {
+      const aMiss = !sa;
+      const bMiss = !sb;
+      if (aMiss && bMiss) return 0;
+      if (aMiss) return 1;
+      if (bMiss) return -1;
+      return sb.localeCompare(sa) * mul;
+    };
 
-    if (k === "score") {
-      list.sort((a, b) => cmpNullLast(bestScore(a), bestScore(b), -1) || (b.sortKey || "").localeCompare(a.sortKey || ""));
-    } else if (k === "time") {
-      list.sort((a, b) => ((b.displaySeconds || 0) - (a.displaySeconds || 0)) * mul || (b.sortKey || "").localeCompare(a.sortKey || ""));
-    } else if (k === "year") {
-      list.sort((a, b) => cmpNullLast(bestYear(a), bestYear(b), 0) || (b.sortKey || "").localeCompare(a.sortKey || ""));
-    } else if (k === "ach") {
-      list.sort((a, b) => cmpNullLast(bestAchPct(a), bestAchPct(b), -1) || (b.displaySeconds || 0) - (a.displaySeconds || 0));
-    } else if (k === "shots") {
-      list.sort((a, b) => ((b.displayScreenshots || 0) - (a.displayScreenshots || 0)) * mul || (b.sortKey || "").localeCompare(a.sortKey || ""));
-    } else if (k === "name") {
-      list.sort((a, b) => String((a.primary && a.primary.name) || "").localeCompare(String((b.primary && b.primary.name) || ""), "zh") * (asc ? 1 : -1));
-    } else {
-      list.sort((a, b) => (b.sortKey || "").localeCompare(a.sortKey || "") * mul);
-    }
+    const cmpRule = (a, b, rule) => {
+      const mul = rule.dir === "asc" ? -1 : 1;
+      switch (rule.key) {
+        case "time":
+          return ((b.displaySeconds || 0) - (a.displaySeconds || 0)) * mul;
+        case "score":
+          return cmpNumMissingLast(bestScore(a), bestScore(b), -1, mul);
+        case "rating":
+          return cmpNumMissingLast(bestRating(a), bestRating(b), -1, mul);
+        case "year":
+          return cmpNumMissingLast(bestYear(a), bestYear(b), 0, mul);
+        case "ach":
+          return cmpNumMissingLast(bestAchPct(a), bestAchPct(b), -1, mul);
+        case "ach_count":
+          return cmpNumMissingLast(bestAchCount(a), bestAchCount(b), -1, mul);
+        case "rare_ach":
+          return cmpNumMissingLast(bestRareAch(a), bestRareAch(b), -1, mul);
+        case "sessions":
+          return ((b.displaySessions || 0) - (a.displaySessions || 0)) * mul;
+        case "shots":
+          return ((b.displayScreenshots || 0) - (a.displayScreenshots || 0)) * mul;
+        case "added":
+          return cmpStrMissingLast(maxCreated(a), maxCreated(b), mul);
+        case "first_played":
+          return cmpStrMissingLast(firstPlayed(a), firstPlayed(b), mul);
+        case "platform":
+          return platKey(a).localeCompare(platKey(b), "zh") * (rule.dir === "asc" ? 1 : -1);
+        case "name":
+          return String((a.primary && a.primary.name) || "").localeCompare(String((b.primary && b.primary.name) || ""), "zh") * (rule.dir === "asc" ? 1 : -1);
+        case "random":
+          return randHash(a) - randHash(b);
+        case "recent":
+        default:
+          return String(b.sortKey || "").localeCompare(String(a.sortKey || "")) * mul;
+      }
+    };
+
+    const hasRecent = rules.some((r) => r.key === "recent");
+    list.sort((a, b) => {
+      for (let i = 0; i < rules.length; i++) {
+        const d = cmpRule(a, b, rules[i]);
+        if (d !== 0) return d;
+      }
+      if (!hasRecent) {
+        const rd = String(b.sortKey || "").localeCompare(String(a.sortKey || ""));
+        if (rd !== 0) return rd;
+      }
+      const sd = cmpNumMissingLast(bestScore(a), bestScore(b), -1, 1);
+      if (sd !== 0) return sd;
+      return String((a.primary && a.primary.name) || "").localeCompare(String((b.primary && b.primary.name) || ""), "zh");
+    });
     return list;
   };
 
@@ -458,49 +886,70 @@
   };
 
   document.addEventListener("DOMContentLoaded", () => {
-    const _lsGet = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
-    const _lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch { } };
-    ["gameFilterRarity", "gameSortKey"].forEach((id) => {
-      const el = document.getElementById(id);
-      if (el) {
-        let saved = _lsGet(`gc_${id}`);
-        if (id === "gameFilterRarity" && saved && saved.endsWith("+")) {
-          saved = saved.slice(0, -1);
-          _lsSet(`gc_${id}`, saved);
-        }
-        if (saved != null && [...el.options].some((o) => o.value === saved)) el.value = saved;
-        el.addEventListener("change", () => {
-          _lsSet(`gc_${id}`, el.value);
-          if (id === "gameSortKey") {
-            const db = document.getElementById("btnGameSortDir");
-            if (db) {
-              const defDir = el.value === "name" ? "asc" : "desc";
-              db.dataset.dir = defDir;
-              db.textContent = defDir === "asc" ? "↑" : "↓";
-              _lsSet("gc_gameSortDir", defDir);
-            }
-          }
-          if (window.state) window.state.gamesPage = 1;
-          if (typeof renderGamesGrid === "function") renderGamesGrid();
-        });
+    _loadSortRules();
+    _syncSortTriggerUi();
+
+    const rarityEl = document.getElementById("gameFilterRarity");
+    if (rarityEl) {
+      let saved = _lsGet("gc_gameFilterRarity");
+      if (saved && saved.endsWith("+")) {
+        saved = saved.slice(0, -1);
+        _lsSet("gc_gameFilterRarity", saved);
       }
-    });
-    const dirBtn = document.getElementById("btnGameSortDir");
-    if (dirBtn) {
-      const applyDir = (d) => {
-        dirBtn.dataset.dir = d;
-        dirBtn.textContent = d === "asc" ? "↑" : "↓";
-        dirBtn.title = d === "asc" ? "当前：升序（点击切换降序）" : "当前：降序（点击切换升序）";
-      };
-      applyDir(_lsGet("gc_gameSortDir") === "asc" ? "asc" : "desc");
-      dirBtn.addEventListener("click", () => {
-        const next = dirBtn.dataset.dir === "asc" ? "desc" : "asc";
-        _lsSet("gc_gameSortDir", next);
-        applyDir(next);
+      if (saved != null && [...rarityEl.options].some((o) => o.value === saved)) rarityEl.value = saved;
+      rarityEl.addEventListener("change", () => {
+        _lsSet("gc_gameFilterRarity", rarityEl.value);
         if (window.state) window.state.gamesPage = 1;
         if (typeof renderGamesGrid === "function") renderGamesGrid();
       });
     }
+
+    const trig = document.getElementById("btnGameSortMenu");
+    if (trig) {
+      trig.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const pop = _ensureSortPopover();
+        if (pop.classList.contains("open")) {
+          _closeSortPopover();
+        } else {
+          _renderSortPopover();
+          pop.classList.add("open");
+          trig.setAttribute("aria-expanded", "true");
+          _positionSortPopover();
+        }
+      });
+    }
+
+    const dirBtn = document.getElementById("btnGameSortDir");
+    if (dirBtn) {
+      dirBtn.addEventListener("click", () => {
+        const r0 = _sortRules[0] || DEFAULT_SORT_RULES[0];
+        if (r0.key === "random") {
+          _randomSeed = ((_randomSeed * 1664525 + 1013904223 + Date.now()) >>> 0) || 1;
+          _applySortChange(true);
+          if (typeof toast === "function") toast("🎲 已重新随机排序");
+          return;
+        }
+        r0.dir = r0.dir === "asc" ? "desc" : "asc";
+        _applySortChange(true);
+      });
+    }
+
+    document.addEventListener("click", (e) => {
+      if (!_sortPopEl || !_sortPopEl.classList.contains("open")) return;
+      const t = document.getElementById("btnGameSortMenu");
+      if (_sortPopEl.contains(e.target) || (t && t.contains(e.target))) return;
+      _closeSortPopover();
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && _sortPopEl && _sortPopEl.classList.contains("open")) {
+        _closeSortPopover();
+      }
+    });
+    window.addEventListener("resize", () => {
+      if (_sortPopEl && _sortPopEl.classList.contains("open")) _positionSortPopover();
+    });
+
     const b = document.getElementById("btnBatchRatings");
     if (b) b.addEventListener("click", () => gcBatchRefreshRatings());
     const s = document.getElementById("btnSettingsBatchRatings");

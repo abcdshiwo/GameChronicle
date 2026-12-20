@@ -350,7 +350,7 @@ _RAW_ACHIEVEMENTS: list[tuple[str, str, str, str, str, str, int, tuple[Any, ...]
     ("ach_rh_vocal1", "🎹", "纯器乐演奏者", "使用纯器乐模式（内置合成器 / 免费 MIDI / 本地 MIDI / 曲库）完整演奏通关 1 首曲目", "秘密街机厅", "R", 130, ("interaction", "rhythm_vocal_clears", 1)),
     ("ach_rh_full1", "🎼", "全曲制霸演奏家", "完整演奏通关 1 首免费完整 MIDI 库或本地完整音频/MIDI 曲目", "秘密街机厅", "SR", 260, ("interaction", "rhythm_full_clears", 1)),
     ("ach_rh_combo100", "⚡", "百连音符狂想", "在音游单局达成 100+ MAX COMBO", "秘密街机厅", "SR", 260, ("interaction", "rhythm_best_combo", 100)),
-    ("ach_rh_producers3", "🎻", "百变乐器大师", "累计使用 ≥ 3 种不同乐器音色（原曲多乐器/钢琴/吉他/小提琴/八音盒/合成器）完成音游演奏", "秘密街机厅", "SR", 280, ("interaction", "rhythm_producers_count", 3)),
+    ("ach_rh_producers3", "🎻", "百变乐器大师", "累计使用 ≥ 3 种不同乐器音色（原曲多乐器/钢琴/摇滚吉他/箱琴/合成器/小提琴/八音盒/长笛/8-Bit）完成音游演奏", "秘密街机厅", "SR", 280, ("interaction", "rhythm_producers_count", 3)),
     ("ach_rh_fc", "🌈", "精密全连 FULL COMBO", "音游单局 0 MISS 全连通关（谱面 ≥ 40 音符）", "秘密街机厅", "SSR", 420, ("interaction", "rhythm_fc_clears", 1)),
     ("ach_rh_hard_clear", "🔥", "困难谱面征服者", "在最高难度（🔥 困难）下完整通关音游且准确率 ≥ 85%", "秘密街机厅", "SR", 320, ("interaction", "rhythm_hard_clears", 1)),
     ("ach_rh_hard_s", "👑", "困难 S 级演奏大师", "在最高难度（🔥 困难）下达成 S 或 SS 评级（≥ 95% 且 0 MISS）", "秘密街机厅", "SSR", 520, ("interaction", "rhythm_hard_s", 1)),
@@ -676,7 +676,7 @@ def _eval_rule(rule: tuple[Any, ...], m: dict[str, Any]) -> tuple[bool, float, f
 
 
 def evaluate_guild_state(silent_init: bool = False) -> dict[str, Any]:
-    """Evaluate all 200 built-in titles, AI/custom titles, and 72 persistent software achievements."""
+    """Evaluate all 200 built-in titles, AI/custom titles, and 75 persistent software achievements."""
     with _GUILD_LOCK:
         return _evaluate_guild_state_locked(silent_init=silent_init)
 
@@ -706,7 +706,7 @@ def _evaluate_guild_state_locked(silent_init: bool = False) -> dict[str, Any]:
             }
         )
 
-    # 2. Evaluate 72 persistent software achievements
+    # 2. Evaluate 75 persistent software achievements
     saved_ach = settings.get("gc_unlocked_achievements") or {}
     if not isinstance(saved_ach, dict):
         saved_ach = {}
@@ -802,7 +802,11 @@ def _evaluate_guild_state_locked(silent_init: bool = False) -> dict[str, Any]:
         custom_titles = []
 
     wf_hist = settings.get("gc_weekly_flag_history") or []
-    weekly_flag_exp = sum(int(h.get("exp_reward") or 120) for h in wf_hist if isinstance(h, dict)) if isinstance(wf_hist, list) else 0
+    weekly_flag_exp = (
+        sum(int(h.get("exp_awarded") or h.get("exp_reward") or 150) for h in wf_hist if isinstance(h, dict))
+        if isinstance(wf_hist, list)
+        else 0
+    )
 
     return {
         "ok": True,

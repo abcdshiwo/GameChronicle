@@ -84,6 +84,7 @@ _SECRET_BEARER_RE = re.compile(r"(?i)(Bearer\s+)[^\s\"']+")
 _INSTALL_LOCK = threading.Lock()
 _RECOGNIZER_LOCK = threading.Lock()
 _RECOGNIZER: Any = None
+_RECOGNIZER_LAST_USED: float = 0.0
 
 
 def _scrub_error(text: str, secret: str = "") -> str:
@@ -196,10 +197,26 @@ def get_voice_chat_status(settings: dict[str, Any] | None = None) -> dict[str, A
 
 
 def unload_offline_asr() -> None:
-    """Release the cached CPU SenseVoice recognizer instance."""
-    global _RECOGNIZER
+    """Release the cached CPU SenseVoice recognizer instance (~250-350 MB RAM)."""
+    global _RECOGNIZER, _RECOGNIZER_LAST_USED
     with _RECOGNIZER_LOCK:
         _RECOGNIZER = None
+        _RECOGNIZER_LAST_USED = 0.0
+
+
+def maybe_idle_unload(idle_seconds: float = 300.0) -> bool:
+    """Unload idle offline SenseVoice recognizer after `idle_seconds` of inactivity."""
+    global _RECOGNIZER, _RECOGNIZER_LAST_USED
+    if _RECOGNIZER is None or _RECOGNIZER_LAST_USED <= 0.0:
+        return False
+    if (time.monotonic() - _RECOGNIZER_LAST_USED) < max(60.0, float(idle_seconds)):
+        return False
+    with _RECOGNIZER_LOCK:
+        if _RECOGNIZER is not None and _RECOGNIZER_LAST_USED > 0.0 and (time.monotonic() - _RECOGNIZER_LAST_USED) >= max(60.0, float(idle_seconds)):
+            _RECOGNIZER = None
+            _RECOGNIZER_LAST_USED = 0.0
+            return True
+    return False
 
 
 def _pcm16_bytes_to_float32(pcm_bytes: bytes) -> Any:
@@ -402,7 +419,7 @@ def transcribe_offline_sensevoice(
     lang_hint: str = "auto",
 ) -> str:
     """Transcribe audio bytes locally on CPU using SenseVoiceSmall int8 ONNX (0 VRAM)."""
-    global _RECOGNIZER
+    global _RECOGNIZER, _RECOGNIZER_LAST_USED
     if not audio_bytes:
         return ""
     if not _is_sensevoice_model_ready():
@@ -425,10 +442,12 @@ def transcribe_offline_sensevoice(
                 use_itn=True,
                 provider="cpu",
             )
+        _RECOGNIZER_LAST_USED = time.monotonic()
         stream = _RECOGNIZER.create_stream()
         stream.accept_waveform(16000, samples)
         _RECOGNIZER.decode_stream(stream)
         raw_text = str(getattr(stream.result, "text", "") or "")
+        _RECOGNIZER_LAST_USED = time.monotonic()
     return _clean_sensevoice_text(raw_text)
 
 
@@ -629,6 +648,16 @@ def _run_cancelable_pip(
                 progress_cb(pct, f"{status_prefix}（{hint}）" if hint else status_prefix)
             time.sleep(0.35)
     finally:
+        if proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=3.0)
+            except Exception:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=2.0)
+                except Exception:
+                    pass
         t_reader.join(timeout=2.0)
         if proc.stdout is not None:
             try:
@@ -789,6 +818,8 @@ def _stream_download_file(
                                     min(pct_end, pct),
                                     f"[2/2 模型] {source_label}（{r_lbl}）下载中 · {got / 1048576.0:.1f}{tot_s} · {spd:.1f} MB/s",
                                 )
+            if total_b > 0 and got != total_b:
+                raise RuntimeError(f"下载不完整（仅收到 {got}/{total_b} 字节）")
             if dest.is_file() and dest.stat().st_size > 0:
                 return True
         except TaskCancelledError:

@@ -13,7 +13,34 @@ if errorlevel 1 (
     exit /b 1
 )
 
-if not exist ".venv\Scripts\python.exe" goto :bootstrap
+set "GC_ACTIVE_PY="
+set "GC_ACTIVE_PYW="
+
+:: Priority 1: Bundled portable runtime (Release package - zero Python install, zero pip download)
+if exist "runtime\python.exe" goto :check_runtime
+:: Priority 2: Existing local virtual environment (.venv - dev or upgraded legacy install)
+if exist ".venv\Scripts\python.exe" goto :check_venv
+goto :bootstrap
+
+:check_runtime
+set "GC_ACTIVE_PY=runtime\python.exe"
+set "GC_ACTIVE_PYW=runtime\pythonw.exe"
+if not exist "runtime\Lib\site-packages\fastapi" goto :runtime_repair
+if not exist "runtime\Lib\site-packages\uvicorn" goto :runtime_repair
+if not exist "runtime\Lib\site-packages\PIL" goto :runtime_repair
+if not exist "runtime\Lib\site-packages\win32" goto :runtime_repair
+if not exist "runtime\Lib\site-packages\imageio_ffmpeg" goto :runtime_repair
+if not exist "runtime\Lib\site-packages\edge_tts" goto :runtime_repair
+goto :extract_voice_pack
+
+:runtime_repair
+if exist "runtime\Lib\site-packages\pip" goto :install_deps
+if exist ".venv\Scripts\python.exe" goto :check_venv
+goto :bootstrap
+
+:check_venv
+set "GC_ACTIVE_PY=.venv\Scripts\python.exe"
+set "GC_ACTIVE_PYW=.venv\Scripts\pythonw.exe"
 if not exist ".venv\Lib\site-packages\fastapi" goto :install_deps
 if not exist ".venv\Lib\site-packages\uvicorn" goto :install_deps
 if not exist ".venv\Lib\site-packages\PIL" goto :install_deps
@@ -29,10 +56,11 @@ echo ============================================================
 echo.
 call :find_python
 if errorlevel 1 (
-    echo [GameChronicle] 未检测到可用的 Python 3.10+ 运行环境！
-    echo [GameChronicle] Python 3.10+ ^(recommended 3.11+^) was not found.
+    echo [GameChronicle] 未检测到内置运行环境 ^(runtime^) 或系统 Python 3.10+！
+    echo [GameChronicle] Bundled runtime or Python 3.10+ was not found.
     echo.
-    echo 请先前往官网下载安装 Python 3.11+：
+    echo 推荐直接下载 GitHub Releases 完整打包版（内置全部依赖，解压即用）；
+    echo 如为源码克隆使用，请先安装 Python 3.11/3.12：
     echo   https://www.python.org/downloads/
     echo 安装时请务必勾选 "Add python.exe to PATH"，完成后重新双击本脚本。
     echo.
@@ -53,6 +81,8 @@ if errorlevel 1 (
     pause
     exit /b 1
 )
+set "GC_ACTIVE_PY=.venv\Scripts\python.exe"
+set "GC_ACTIVE_PYW=.venv\Scripts\pythonw.exe"
 
 :install_deps
 if not exist "requirements.txt" (
@@ -62,11 +92,11 @@ if not exist "requirements.txt" (
     exit /b 1
 )
 echo [GameChronicle] 正在安装运行依赖 ^(requirements.txt^)，首次启动约需 1~3 分钟...
-".venv\Scripts\python.exe" -m pip install -r "requirements.txt" --disable-pip-version-check
+"%GC_ACTIVE_PY%" -m pip install -r "requirements.txt" --prefer-binary --disable-pip-version-check
 if errorlevel 1 (
     echo.
     echo [GameChronicle] 官方 PyPI 下载失败，正在自动切换清华镜像源重试...
-    ".venv\Scripts\python.exe" -m pip install -r "requirements.txt" -i https://pypi.tuna.tsinghua.edu.cn/simple --trusted-host pypi.tuna.tsinghua.edu.cn --disable-pip-version-check
+    "%GC_ACTIVE_PY%" -m pip install -r "requirements.txt" --prefer-binary -i https://pypi.tuna.tsinghua.edu.cn/simple --trusted-host pypi.tuna.tsinghua.edu.cn --disable-pip-version-check
     if errorlevel 1 (
         echo.
         echo [GameChronicle] 依赖安装失败，请检查网络连接或代理设置后重试。
@@ -80,13 +110,13 @@ echo [GameChronicle] 初始化完成！
 
 :extract_voice_pack
 if exist "data\rinne_voice_pack\static\zh\line_1051.ogg" if exist "data\rinne_voice_pack\static\ja\line_1051.ogg" goto :launch
-".venv\Scripts\python.exe" -c "from app.rinne_voice_baker import auto_extract_local_voice_pack_if_needed; auto_extract_local_voice_pack_if_needed(verbose=True)"
+"%GC_ACTIVE_PY%" -c "from app.rinne_voice_baker import auto_extract_local_voice_pack_if_needed; auto_extract_local_voice_pack_if_needed(verbose=True)"
 
 :launch
-if exist ".venv\Scripts\pythonw.exe" (
-    start "" ".venv\Scripts\pythonw.exe" "main.py" %*
+if exist "%GC_ACTIVE_PYW%" (
+    start "" "%GC_ACTIVE_PYW%" "main.py" %*
 ) else (
-    start "" ".venv\Scripts\python.exe" "main.py" %*
+    start "" "%GC_ACTIVE_PY%" "main.py" %*
 )
 popd
 exit /b 0

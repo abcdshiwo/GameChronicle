@@ -937,7 +937,8 @@ def list_games(slim: bool = False) -> list[dict[str, Any]]:
             SELECT game_id,
                    COUNT(*) AS session_count,
                    COALESCE(SUM(duration_seconds), 0) AS total_seconds,
-                   MAX(started_at) AS last_played_at
+                   MAX(started_at) AS last_played_at,
+                   MIN(started_at) AS first_played_at
             FROM sessions
             GROUP BY game_id
             """
@@ -973,7 +974,15 @@ def list_games(slim: bool = False) -> list[dict[str, Any]]:
         ).fetchall()
 
     # Perform hydration and filesystem installed-flag checks OUTSIDE the global SQLite lock!
-    s_map = {r["game_id"]: (r["session_count"], int(r["total_seconds"] or 0), r["last_played_at"] or "") for r in stat_rows}
+    s_map = {
+        r["game_id"]: (
+            r["session_count"],
+            int(r["total_seconds"] or 0),
+            r["last_played_at"] or "",
+            r["first_played_at"] or "",
+        )
+        for r in stat_rows
+    }
     sh_map = {r["game_id"]: (r["screenshot_count"], r["highlight_count"] or 0, r["fallback_shot_id"]) for r in shot_rows}
     r_map = {r["game_id"]: r["review_count"] for r in rev_rows}
     ed_map: dict[int, list[dict[str, Any]]] = {}
@@ -998,9 +1007,9 @@ def list_games(slim: bool = False) -> list[dict[str, Any]]:
         editions = ed_map.get(gid, [])
         s_info = s_map.get(gid)
         if s_info is not None:
-            sess_cnt, rec_sec, local_lp = s_info
+            sess_cnt, rec_sec, local_lp, local_fp = s_info
         else:
-            sess_cnt, rec_sec, local_lp = 0, 0, ""
+            sess_cnt, rec_sec, local_lp, local_fp = 0, 0, "", ""
         sh_info = sh_map.get(gid)
         if sh_info is not None:
             sh_cnt, hl_cnt, fb_shot = sh_info
@@ -1023,6 +1032,9 @@ def list_games(slim: bool = False) -> list[dict[str, Any]]:
         plat_lp = str(row["platform_last_played"] or "")
         ed_lp = max((e["last_played"] for e in editions if e.get("last_played")), default="") if editions else ""
         best_lp = max((x for x in (local_lp, plat_lp, ed_lp) if x), default="")
+        plat_fp = str(row["platform_first_played"] or "")
+        ed_fp = min((e["first_played"] for e in editions if e.get("first_played")), default="") if editions else ""
+        best_fp = min((x for x in (local_fp, plat_fp, ed_fp) if x), default="")
 
         sub_plats: list[str] = []
         if row_sub:
@@ -1042,6 +1054,7 @@ def list_games(slim: bool = False) -> list[dict[str, Any]]:
             "recorded_seconds": rec_sec,
             "total_seconds": eff_sec,
             "last_played_at": best_lp,
+            "first_played_at": best_fp,
             "screenshot_count": sh_cnt,
             "highlight_count": hl_cnt,
             "fallback_shot_id": fb_shot,
@@ -1071,7 +1084,8 @@ def get_game(game_id: int) -> dict[str, Any] | None:
             """
             SELECT COUNT(*) AS session_count,
                    COALESCE(SUM(duration_seconds), 0) AS total_seconds,
-                   MAX(started_at) AS last_played_at
+                   MAX(started_at) AS last_played_at,
+                   MIN(started_at) AS first_played_at
             FROM sessions WHERE game_id = ?
             """,
             (game_id,),
@@ -1133,6 +1147,10 @@ def get_game(game_id: int) -> dict[str, Any] | None:
         plat_lp = str(row["platform_last_played"] or "")
         ed_lp = max((e["last_played"] for e in editions if e.get("last_played")), default="")
         best_lp = max((x for x in (local_lp, plat_lp, ed_lp) if x), default="")
+        local_fp = s["first_played_at"] or ""
+        plat_fp = str(row["platform_first_played"] or "")
+        ed_fp = min((e["first_played"] for e in editions if e.get("first_played")), default="")
+        best_fp = min((x for x in (local_fp, plat_fp, ed_fp) if x), default="")
 
         sub_plats: list[str] = []
         if row["sub_platform"]:
@@ -1155,6 +1173,7 @@ def get_game(game_id: int) -> dict[str, Any] | None:
                 "editions_playtime_seconds": ed_sec,
                 "total_seconds": eff_sec,
                 "last_played_at": best_lp,
+                "first_played_at": best_fp,
                 "screenshot_count": sh["screenshot_count"],
                 "highlight_count": sh["highlight_count"] or 0,
                 "fallback_shot_id": sh["fallback_shot_id"],

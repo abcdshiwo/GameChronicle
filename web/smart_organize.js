@@ -37,7 +37,7 @@
           </div>
           <label class="so-opt">
             <input type="checkbox" id="soPlatform" checked />
-            <div><b>平台数据</b><span>全量多路并发拉取 Steam / MC / Bangumi / Xbox 等公开口碑与玩家投票标签（无需 AI）</span></div>
+            <div><b>平台数据</b><span>免费多路并发直连拉取 Steam / Metacritic / OpenCritic / Wikipedia（IGN·GameSpot·Fami通·Edge）/ Bangumi / Backloggd / Xbox 等公开口碑与玩家标签（0 Token）</span></div>
           </label>
           <label class="so-opt so-ai">
             <input type="checkbox" id="soAiTags" checked />
@@ -45,7 +45,7 @@
           </label>
           <label class="so-opt so-ai">
             <input type="checkbox" id="soAiRatings" checked />
-            <div><b>AI 补全评分</b><span>与游戏详情页一致：补全 Metacritic / OpenCritic / IGN / GameSpot / Fami通 / Edge / 商店与社区等 17 源国际口碑并评定 UR~D 7 档</span></div>
+            <div><b>AI 补全评分与口碑短评</b><span>优先复用上方本地免费抓取结果，仅对缺失评分的冷门/复古作补分，并以 30 款/批极低成本生成中文口碑一句话点评，评定 UR~D 7 档</span></div>
           </label>
           <label class="so-opt so-ai">
             <input type="checkbox" id="soAiAliases" checked />

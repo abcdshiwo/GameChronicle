@@ -297,6 +297,14 @@ html[data-theme-mode="light"] .gc-sort-pop {
   background: rgba(255, 255, 255, 0.97);
   box-shadow: 0 14px 32px rgba(15, 23, 42, 0.16);
 }
+html[data-theme-mode="light"] .gc-sort-badge,
+html[data-theme-mode="light"] .gc-sort-preset-btn:hover,
+html[data-theme-mode="light"] .gc-sort-preset-btn.active,
+html[data-theme-mode="light"] .gc-sort-chip.active,
+html[data-theme-mode="light"] .gc-sort-link-btn:not(.muted),
+html[data-theme-mode="light"] .gc-sort-dir[data-dir="asc"] {
+  color: var(--accent-dim);
+}
 .gc-sort-sec-lbl {
   font-size: 11px;
   font-weight: 700;

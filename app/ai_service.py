@@ -829,11 +829,15 @@ def _load_usage_ledger_locked() -> dict[str, Any]:
             tod = {**_empty_usage_bucket(), **(raw.get("today") or {})}
         else:
             tod = _empty_usage_bucket()
-        by_model = raw.get("by_model") if isinstance(raw.get("by_model"), dict) else {}
+        raw_bm = raw.get("by_model") if isinstance(raw.get("by_model"), dict) else {}
+        by_model: dict[str, dict[str, int]] = {}
+        for mk, mv in raw_bm.items():
+            if isinstance(mv, dict) and str(mk or "").strip():
+                by_model[str(mk).strip()] = {k: max(0, int(mv.get(k) or 0)) for k in _empty_usage_bucket()}
         return {
             "today_date": today,
-            "today": {k: int(tod.get(k) or 0) for k in _empty_usage_bucket()},
-            "total": {k: int(total.get(k) or 0) for k in _empty_usage_bucket()},
+            "today": {k: max(0, int(tod.get(k) or 0)) for k in _empty_usage_bucket()},
+            "total": {k: max(0, int(total.get(k) or 0)) for k in _empty_usage_bucket()},
             "by_model": by_model,
             "updated_at": str(raw.get("updated_at") or ""),
         }
@@ -908,6 +912,16 @@ def _record_llm_usage(
             mb["tokens_thought"] = int(mb.get("tokens_thought") or 0) + tt
             if su:
                 mb["search_calls"] = int(mb.get("search_calls") or 0) + 1
+            if len(bm) > 64:
+                keep_keys = {
+                    k for k, _ in sorted(
+                        bm.items(),
+                        key=lambda kv: -(int((kv[1] or {}).get("tokens_out") or 0) + int((kv[1] or {}).get("tokens_in") or 0)),
+                    )[:64]
+                }
+                for drop_k in list(bm.keys()):
+                    if drop_k not in keep_keys:
+                        bm.pop(drop_k, None)
         ledger["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         _save_usage_ledger_locked(ledger)
 
@@ -3779,14 +3793,15 @@ def batch_generate_game_descriptions(
             lines.append(row)
 
         prompt = (
-            "你是资深电子游戏商店文案编辑兼专业本地化译者。请为以下每款游戏输出两项高质量**简体中文**内容：\n"
+            "你是资深电子游戏商店文案编辑兼专业本地化译者。请为以下每款游戏输出三项高质量**简体中文**内容：\n"
             "1. desc（80~150字）：有信息量的「核心玩点导读」，明确点出开发商/历史地位、核心机制（战斗/探索/成长/叙事特色）与独特魅力；禁止空泛套话，无剧透。\n"
             "2. official_zh（80~380字，**必须全部为流畅简体中文，严禁直接照搬英文/日文原文**）：\n"
             "   - 如果上方提供了 [官方原文]：若原文是英文、日文、繁体中文或其他外语，**必须**完整、信达雅地直译为自然流畅的简体中文官方商店介绍（保留专有名词准确度与官方口吻，绝不可残留整段外文）；若原文本身已是简体中文则尽量保留原汁原味的官方文案。\n"
-            "   - 如果上方未提供 [官方原文]，但你确信知道该作在 Steam / PS / Nintendo 商店的官方核心宣传介绍语，可写出贴近官方商店风格的简体中文介绍摘录；若不确定或为冷门改版则填空字符串。\n\n"
+            "   - 如果上方未提供 [官方原文]，但你确信知道该作在 Steam / PS / Nintendo 商店的官方核心宣传介绍语，可写出贴近官方商店风格的简体中文介绍摘录；若不确定或为冷门改版则填空字符串。\n"
+            "3. score_note（15~35字）：一句精炼准确的游戏口碑定位短评（用于评分卡片展示，不认识填 \"\"）。\n\n"
             "【待处理游戏列表】\n" + "\n".join(lines) + "\n\n"
             "仅返回严格 JSON：\n"
-            '{"items": [{"id": 123, "desc": "FromSoftware 与乔治·R·R·马丁联手打造的开放世界动作 RPG...", "official_zh": "走进辽阔的场景与地下迷宫探索未知，挑战困难重重的险境..."}]}'
+            '{"items": [{"id": 123, "desc": "FromSoftware 与乔治·R·R·马丁联手打造的开放世界动作 RPG...", "official_zh": "走进辽阔的场景与地下迷宫探索未知，挑战困难重重的险境...", "score_note": "开放世界魂系巅峰之作"}]}'
         )
         res = None
         last_exc: Exception | None = None
@@ -3871,6 +3886,17 @@ def batch_generate_game_descriptions(
                     bump_updated_at=False,
                 )
                 ok_n += 1
+            # Piggyback concise one-liner `gc_score_note` for free whenever it's still empty (0 extra API calls!)
+            score_note = re.sub(r"\s+", " ", str(it.get("score_note") or "").strip())[:120]
+            if (
+                len(score_note) >= 6
+                and not _needs_chinese_translation(score_note)
+                and not str(by_id[gid].get("gc_score_note") or "").strip()
+            ):
+                try:
+                    db.update_game_rating_meta(gid, {"gc_score_note": score_note})
+                except Exception:
+                    pass
         return ok_n
 
     described_count = 0

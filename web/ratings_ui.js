@@ -787,7 +787,7 @@
     const firstPlayed = (it) => {
       let best = "";
       for (const m of (it.members || [])) {
-        const candidates = [m.platform_first_played];
+        const candidates = [m.first_played_at, m.platform_first_played];
         for (const ed of (m.editions || [])) candidates.push(ed.first_played);
         for (const c of candidates) {
           const s = String(c || "").trim();
@@ -949,6 +949,18 @@
     window.addEventListener("resize", () => {
       if (_sortPopEl && _sortPopEl.classList.contains("open")) _positionSortPopover();
     });
+    window.addEventListener("scroll", (e) => {
+      if (!_sortPopEl || !_sortPopEl.classList.contains("open")) return;
+      if (e.target && _sortPopEl.contains(e.target)) return;
+      const trigEl = document.getElementById("btnGameSortMenu");
+      if (!trigEl) { _closeSortPopover(); return; }
+      const r = trigEl.getBoundingClientRect();
+      if (r.bottom < 0 || r.top > window.innerHeight || r.width === 0) {
+        _closeSortPopover();
+      } else {
+        _positionSortPopover();
+      }
+    }, true);
 
     const b = document.getElementById("btnBatchRatings");
     if (b) b.addEventListener("click", () => gcBatchRefreshRatings());

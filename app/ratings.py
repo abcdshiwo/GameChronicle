@@ -1,13 +1,13 @@
 """Game reputation aggregation: multi-source ratings -> GC composite score (0-100) -> rarity tier.
 
 Sources (each stored with its own fetched_at timestamp in `game_ratings`):
-- mc_critic    Metacritic Metascore (Steam appdetails / Steam store search / metacritic.com JSON-LD + Nuxt / AI search)
-- opencritic   OpenCritic Top Critic Average + Critics Recommend % (RapidAPI or AI grounded search)
+- mc_critic    Metacritic Metascore (Steam appdetails / Steam store search / metacritic.com JSON-LD + Nuxt / Wikipedia / AI)
+- opencritic   OpenCritic Top Critic Average + Critics Recommend % (free opencritic.com JSON-LD via Wikipedia / RapidAPI / AI)
 - steam        Steam user reviews (SteamSpy / official appreviews), SteamDB-style formula
-- ign          IGN review score (0-10 -> 0-100)
-- gamespot     GameSpot review score (0-10 -> 0-100)
-- famitsu      Famitsu / Fami通 review score (0-40 -> 0-100, e.g. 40/40 Platinum)
-- edge         Edge Magazine review score (0-10 -> 0-100)
+- ign          IGN review score (0-10 -> 0-100; Wikipedia MediaWiki API / AI)
+- gamespot     GameSpot review score (0-10 -> 0-100; Wikipedia MediaWiki API / AI)
+- famitsu      Famitsu / Fami通 review score (0-40 -> 0-100, e.g. 40/40 Platinum; EN/JA Wikipedia / AI)
+- edge         Edge Magazine review score (0-10 -> 0-100; Wikipedia MediaWiki API / AI)
 - igdb_critic  IGDB aggregated critic rating (optional Twitch app credentials)
 - mc_user      Metacritic User Score (0-10 -> 0-100, scraped from Metacritic page or AI)
 - backloggd    Backloggd gamer community 5-star rating
@@ -34,10 +34,12 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import quote
 
 import httpx
 
 from app import db, platform_sync
+from app.version import APP_VERSION
 
 UA_BROWSER = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
 
@@ -453,7 +455,15 @@ def _host_mark(host: str, ok: bool) -> None:
         else:
             st[0] += 1
             # Relax circuit breaker for high-concurrency scrape hosts so brief burst blips don't blackout the batch
-            if host in ("www.backloggd.com", "www.metacritic.com", "gamesdb.launchbox-app.com"):
+            if host in (
+                "www.backloggd.com",
+                "www.metacritic.com",
+                "gamesdb.launchbox-app.com",
+                "en.wikipedia.org",
+                "zh.wikipedia.org",
+                "ja.wikipedia.org",
+                "opencritic.com",
+            ):
                 if st[0] >= 8:
                     st[1] = time.time() + 90
             elif st[0] >= 3:
@@ -1277,6 +1287,817 @@ def fetch_opencritic(client: httpx.Client, settings: dict[str, Any], en_name: st
 
 
 # =============================================================================
+# Free Local Authoritative Scrapers: Wikipedia MediaWiki API + OpenCritic Page
+# =============================================================================
+
+WIKI_API_UA = f"GameChronicle/{APP_VERSION} (https://github.com/ZeldaBreath/GameChronicle; local personal game library)"
+
+_WIKI_TITLE_SUFFIX_RE = re.compile(
+    r"\s*\((?:\d{4}\s+)?(?:video\s+game|game|expansion|remake|series|franchise|film|tv\s+series|novel|manga|anime)\)\s*$",
+    re.I,
+)
+_WIKI_TITLE_YEAR_RE = re.compile(r"\((\d{4})\s+(?:video\s+)?game\)", re.I)
+_WIKI_REF_BLOCK_RE = re.compile(r"<ref\b[^>]*>.*?</ref>|<ref\b[^/]*/\s*>", re.I | re.S)
+_WIKI_COMMENT_RE = re.compile(r"<!--.*?-->", re.S)
+_WIKI_DLC_LINE_KEYWORDS = (
+    "dlc", "expansion", "master trials", "shadow of the erdtree",
+    "separate ways", "phantom liberty", "hearts of stone", "blood and wine",
+    "burning shores", "frozen wilds", "torna", "future redeemed",
+)
+
+
+def _wiki_article_url(lang: str, page_title: str, anchor: str = "") -> str:
+    encoded = quote(str(page_title or "").replace(" ", "_"), safe="/:@!$&'()*+,;=")
+    return f"https://{lang}.wikipedia.org/wiki/{encoded}{anchor}"
+
+
+def _strip_wiki_disambig(title: str) -> str:
+    return _WIKI_TITLE_SUFFIX_RE.sub("", str(title or "").strip()).strip()
+
+
+def _strip_named_templates(text: str, names_re: str) -> str:
+    """Remove balanced `{{name|...}}` templates (including arbitrarily nested inner templates)."""
+    s = str(text or "")
+    pat = re.compile(rf"\{{\{{\s*(?:{names_re})\b", re.I)
+    for _ in range(32):
+        m = pat.search(s)
+        if not m:
+            break
+        start = m.start()
+        depth = 0
+        i = start
+        n = len(s)
+        end = n
+        while i < n - 1:
+            two = s[i : i + 2]
+            if two == "{{":
+                depth += 1
+                i += 2
+                continue
+            if two == "}}":
+                depth -= 1
+                i += 2
+                if depth <= 0:
+                    end = i
+                    break
+                continue
+            i += 1
+        s = s[:start] + " " + s[end:]
+    return s
+
+
+def _extract_balanced_template(wikitext: str, template_name_re: str, max_span: int = 18000) -> str:
+    """Extract the first balanced `{{TemplateName ...}}` block from wikitext."""
+    m = re.search(rf"\{{\{{\s*(?:{template_name_re})\b", wikitext, re.I)
+    if not m:
+        return ""
+    start = m.start()
+    limit = min(len(wikitext), start + max_span)
+    depth = 0
+    i = start
+    while i < limit - 1:
+        two = wikitext[i : i + 2]
+        if two == "{{":
+            depth += 1
+            i += 2
+            continue
+        if two == "}}":
+            depth -= 1
+            i += 2
+            if depth <= 0:
+                return wikitext[start:i]
+            continue
+        i += 1
+    return wikitext[start:limit]
+
+
+def _extract_template_param(tpl_block: str, param_names: tuple[str, ...]) -> str:
+    """Extract a top-level `| param = value` from a MediaWiki template block (handling nested `{{...}}` & `[[...]]`)."""
+    if not tpl_block:
+        return ""
+    # Split top-level `|` delimiters inside the outer `{{ ... }}`
+    inner = tpl_block[2:-2] if tpl_block.startswith("{{") and tpl_block.endswith("}}") else tpl_block
+    inner_l = inner.lower()
+    want = {p.lower() for p in param_names}
+    depth_brace = 0
+    depth_brack = 0
+    in_ref = False
+    segments: list[str] = []
+    cur_start = 0
+    i = 0
+    n = len(inner)
+    while i < n:
+        if not in_ref and inner_l[i : i + 4] == "<ref":
+            # Distinguish self-closing <ref .../> and malformed unclosed <ref ...> from paired <ref ...>...</ref>
+            gt = inner.find(">", i)
+            if gt != -1:
+                if inner[gt - 1 : gt] != "/" and inner_l.find("</ref>", gt + 1) != -1:
+                    in_ref = True
+                i = gt + 1
+                continue
+        elif in_ref and inner_l[i : i + 6] == "</ref>":
+            in_ref = False
+            i += 6
+            continue
+        if not in_ref:
+            two = inner[i : i + 2]
+            if two == "{{":
+                depth_brace += 1
+                i += 2
+                continue
+            if two == "}}":
+                depth_brace = max(0, depth_brace - 1)
+                i += 2
+                continue
+            if two == "[[":
+                depth_brack += 1
+                i += 2
+                continue
+            if two == "]]":
+                depth_brack = max(0, depth_brack - 1)
+                i += 2
+                continue
+            if inner[i] == "|" and depth_brace == 0 and depth_brack == 0:
+                segments.append(inner[cur_start:i])
+                cur_start = i + 1
+        i += 1
+    segments.append(inner[cur_start:])
+
+    for seg in segments[1:]:
+        if "=" not in seg:
+            continue
+        k, v = seg.split("=", 1)
+        if k.strip().lower() in want:
+            return v.strip()
+    return ""
+
+
+def _clean_wiki_cell(raw: str) -> str:
+    """Strip refs, HTML comments, nested footnote/citation templates, and wiki markup from a review cell value."""
+    s = _WIKI_COMMENT_RE.sub("", str(raw or ""))
+    s = _WIKI_REF_BLOCK_RE.sub("", s)
+    # Remove arbitrarily nested footnote / citation templates like {{efn|...{{cite web|...}}}}
+    s = _strip_named_templates(s, r"efn|efn-ua|note|refn|cite\s+[a-z]+|citation|sfn")
+    # Unwrap simple formatting templates like {{ubl|a|b}} / {{plainlist|...}}
+    s = re.sub(r"\{\{\s*(?:ubl|unbulleted\s+list|plainlist|flatlist)\s*\|", "\n", s, flags=re.I)
+    s = s.replace("{{", " ").replace("}}", " ")
+    # Replace wiki links [[Target|Label]] -> Label, [[Target]] -> Target
+    s = re.sub(r"\[\[(?:[^|\]]*\|)?([^\]]+)\]\]", r"\1", s)
+    s = re.sub(r"'{2,5}", "", s)
+    s = re.sub(r"<br\s*/?>", "\n", s, flags=re.I)
+    s = re.sub(r"<[^>]+>", " ", s)
+    return s.strip()
+
+
+def _extract_first_url_for_host(raw: str, host_sub: str) -> str:
+    m = re.search(rf"https?://[^\s|}}<>\"]*{re.escape(host_sub)}[^\s|}}<>\"]*", str(raw or ""), re.I)
+    return m.group(0).rstrip(".,;])'\"") if m else ""
+
+
+def _wiki_platform_hints(platform: str, sub_platform: str, en_name: str) -> list[str]:
+    hints: list[str] = []
+    p = f"{platform} {sub_platform}".lower()
+    if any(k in p for k in ("steam", "windows", "epic", "gog", "pc", "ea", "ubisoft")):
+        hints.extend(["pc", "win"])
+    if "ps5" in p:
+        hints.append("ps5")
+    elif "ps4" in p:
+        hints.append("ps4")
+    elif "ps3" in p:
+        hints.append("ps3")
+    elif "ps2" in p:
+        hints.append("ps2")
+    elif "ps1" in p or "psx" in p:
+        hints.extend(["ps1", "ps"])
+    elif "playstation" in p:
+        hints.extend(["ps5", "ps4"])
+    if "ns2" in p or "switch 2" in p or "switch 2" in en_name.lower():
+        hints.extend(["ns2", "switch 2"])
+    elif "switch" in p:
+        hints.extend(["ns", "switch"])
+    if "xbox" in p:
+        hints.extend(["xsxs", "xsx", "xone", "xbox"])
+    low_en = en_name.lower()
+    for ed_tok in ("royal", "golden", "reload", "rebirth", "remake", "remastered", "definitive", "complete", "tarnished"):
+        if ed_tok in low_en:
+            hints.insert(0, ed_tok)
+    return hints
+
+
+def _wiki_pick_10_score(raw: str, hints: list[str]) -> float | None:
+    """Parse a 0-10 media score (IGN/GameSpot/Edge) from a Wikipedia review cell, honoring edition/platform hints."""
+    cleaned = _clean_wiki_cell(raw)
+    if not cleaned:
+        return None
+    lines = [ln.strip() for ln in re.split(r"[\n;|*]+", cleaned) if ln.strip()]
+    candidates: list[tuple[int, float]] = []
+    for ln in lines:
+        low_ln = ln.lower()
+        # Skip DLC / expansion lines unless the game itself is an expansion
+        if any(k in low_ln for k in _WIKI_DLC_LINE_KEYWORDS) and not any(
+            k in hints for k in ("dlc", "expansion")
+        ):
+            continue
+        m = re.search(r"\b(\d{1,2}(?:\.\d{1,2})?)\s*/\s*(10|100|5)\b", ln)
+        if not m:
+            continue
+        num = float(m.group(1))
+        den = float(m.group(2))
+        if den == 10 and 0.5 <= num <= 10.0:
+            sc10 = num
+        elif den == 100 and 5.0 <= num <= 100.0:
+            sc10 = round(num / 10.0, 2)
+        elif den == 5 and 0.5 <= num <= 5.0:
+            sc10 = round(num * 2.0, 2)
+        else:
+            continue
+        prio = 0
+        for idx_h, h in enumerate(hints):
+            if re.search(rf"\b{re.escape(h)}\b", low_ln):
+                prio = max(prio, 100 - idx_h * 5)
+        candidates.append((prio, sc10))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda x: -x[0])
+    if candidates[0][0] > 0:
+        return round(candidates[0][1], 1)
+    # If multiple unhinted editions exist (e.g. original then Royal/remaster), take the first primary review score
+    return round(candidates[0][1], 1)
+
+
+def _wiki_pick_famitsu_40(raw: str, hints: list[str]) -> int | None:
+    """Parse Famitsu /40 score (either `38/40` or 4-reviewer `10/10, 10/10, 10/10, 9/10` or `9/9/9/9`)."""
+    cleaned = _clean_wiki_cell(raw)
+    if not cleaned:
+        return None
+    lines = [ln.strip() for ln in re.split(r"[\n;|*]+", cleaned) if ln.strip()]
+    candidates: list[tuple[int, int]] = []
+    for ln in lines:
+        low_ln = ln.lower()
+        if any(k in low_ln for k in _WIKI_DLC_LINE_KEYWORDS) and not any(
+            k in hints for k in ("dlc", "expansion")
+        ):
+            continue
+        prio = 0
+        for idx_h, h in enumerate(hints):
+            if re.search(rf"\b{re.escape(h)}\b", low_ln):
+                prio = max(prio, 100 - idx_h * 5)
+        # Format A: 39/40
+        m40 = re.search(r"\b([1-4]\d)\s*/\s*40\b", ln)
+        if m40:
+            val = int(m40.group(1))
+            if 10 <= val <= 40:
+                candidates.append((prio, val))
+                continue
+        # Format B: 4 x /10 scores like "10/10, 10/10, 10/10, 9/10"
+        tens = re.findall(r"\b(10|[1-9])\s*/\s*10\b", ln)
+        if len(tens) == 4:
+            val = sum(int(x) for x in tens)
+            if 10 <= val <= 40:
+                candidates.append((prio, val))
+                continue
+        # Format C: compact "9/9/9/10" or "9, 9, 9, 10"
+        m_quad = re.search(r"\b(10|[1-9])\s*[/,]\s*(10|[1-9])\s*[/,]\s*(10|[1-9])\s*[/,]\s*(10|[1-9])\b", ln)
+        if m_quad:
+            val = sum(int(m_quad.group(k)) for k in range(1, 5))
+            if 10 <= val <= 40:
+                candidates.append((prio, val))
+                continue
+    if not candidates:
+        return None
+    candidates.sort(key=lambda x: -x[0])
+    return candidates[0][1]
+
+
+def _wiki_pick_mc_100(raw: str, hints: list[str]) -> tuple[int, int] | None:
+    """Parse Metacritic `96/100` (plus optional review count from `Based on N reviews`) from a Wikipedia cell."""
+    cleaned = _clean_wiki_cell(raw)
+    if not cleaned:
+        return None
+    lines = [ln.strip() for ln in re.split(r"[\n;|*]+", cleaned) if ln.strip()]
+    candidates: list[tuple[int, int, int]] = []
+    for ln in lines:
+        low_ln = ln.lower()
+        if any(k in low_ln for k in _WIKI_DLC_LINE_KEYWORDS) and not any(
+            k in hints for k in ("dlc", "expansion")
+        ):
+            continue
+        m_sc = re.search(r"\b(\d{2,3})\s*/\s*100\b", ln)
+        if not m_sc:
+            continue
+        sc = int(m_sc.group(1))
+        if not (10 <= sc <= 100):
+            continue
+        m_cnt = re.search(r"(\d{1,4})\s+(?:critic\s+)?reviews?", ln, re.I)
+        cnt = int(m_cnt.group(1)) if m_cnt else 0
+        prio = 0
+        for idx_h, h in enumerate(hints):
+            if re.search(rf"\b{re.escape(h)}\b", low_ln):
+                prio = max(prio, 100 - idx_h * 5)
+        candidates.append((prio, cnt, sc))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda x: (-x[0], -x[1], -x[2]))
+    return candidates[0][2], candidates[0][1]
+
+
+def fetch_opencritic_page(
+    client: httpx.Client,
+    oc_url: str,
+    en_name: str = "",
+    release_year: int | None = None,
+    recommend_pct: int | None = None,
+    fallback_count: int = 0,
+) -> dict[str, Any] | None:
+    """Free direct OpenCritic game page scraper using Schema.org VideoGame JSON-LD (zero API key / zero AI)."""
+    url = str(oc_url or "").strip()
+    m_id = re.search(r"https?://(?:www\.)?opencritic\.com/game/(\d+)(?:/([A-Za-z0-9_.-]+))?", url, re.I)
+    if not m_id:
+        return None
+    gy = _parse_release_year(release_year, en_name)
+    if gy is not None and gy < 2015:
+        return None
+    if _host_blocked("opencritic.com"):
+        return None
+    norm_url = f"https://opencritic.com/game/{m_id.group(1)}/{m_id.group(2) or ''}".rstrip("/")
+    try:
+        r = client.get(norm_url, headers={"Accept-Language": "en-US,en;q=0.9"})
+        _host_mark("opencritic.com", True)
+        if r.status_code != 200:
+            return None
+        for blob in re.findall(r'<script type="application/ld\+json"[^>]*>(.*?)</script>', r.text, re.S):
+            try:
+                j = json.loads(blob)
+            except Exception:
+                continue
+            if not isinstance(j, dict) or j.get("@type") != "VideoGame":
+                continue
+            page_name = str(j.get("name") or "").strip()
+            if en_name and page_name and not _mc_title_matches(_strip_edition_suffix(en_name), en_name, page_name, False):
+                continue
+            # Guard against remake/original collision via Schema.org datePublished when target year is known
+            if gy is not None:
+                m_dp = re.search(r"\b(19[789]\d|20[012]\d)\b", str(j.get("datePublished") or ""))
+                if m_dp and abs(int(m_dp.group(1)) - gy) >= 5:
+                    continue
+            ag = j.get("aggregateRating")
+            if not isinstance(ag, dict) or ag.get("ratingValue") is None:
+                continue
+            sc = float(ag["ratingValue"])
+            if not (1 <= sc <= 100):
+                continue
+            cnt = int(ag.get("reviewCount") or ag.get("ratingCount") or fallback_count or 0)
+            tier = "Mighty" if sc >= 84 else ("Strong" if sc >= 75 else ("Fair" if sc >= 66 else "Weak"))
+            parts_lbl = [tier]
+            if recommend_pct is not None and 0 <= recommend_pct <= 100:
+                parts_lbl.append(f"{recommend_pct}% 推荐")
+            elif cnt > 0:
+                parts_lbl.append(f"{cnt} 家媒体")
+            return {
+                "source": "opencritic",
+                "score100": round(sc, 1),
+                "count": cnt,
+                "method": "scrape",
+                "raw": str(int(round(sc))),
+                "label": " · ".join(parts_lbl),
+                "url": norm_url,
+            }
+    except (httpx.TransportError, httpx.TimeoutException):
+        _host_mark("opencritic.com", False)
+    except Exception:
+        pass
+    return None
+
+
+def fetch_wikipedia_en_title(client: httpx.Client, raw_name: str) -> tuple[str, list[str]]:
+    """Discover official English title for a CJK/Japanese game name via free zh/ja Wikipedia langlinks (0 AI tokens)."""
+    nm = _strip_edition_suffix(str(raw_name or "").strip())
+    if len(nm) < 2:
+        return "", []
+    has_kana = bool(re.search(r"[\u3040-\u30ff]", nm))
+    has_cjk = bool(re.search(r"[\u4e00-\u9fff]", nm))
+    if not (has_kana or has_cjk):
+        return "", []
+    wiki_host = "ja.wikipedia.org" if (has_kana and not has_cjk) else "zh.wikipedia.org"
+    if _host_blocked(wiki_host):
+        return "", []
+    try:
+        q_params: dict[str, Any] = {
+            "action": "query",
+            "generator": "search",
+            "gsrsearch": nm,
+            "gsrlimit": 3,
+            "prop": "langlinks|categories",
+            "lllang": "en",
+            "cllimit": 12,
+            "redirects": 1,
+            "format": "json",
+        }
+        if wiki_host == "zh.wikipedia.org":
+            q_params["variant"] = "zh-cn"
+        r = client.get(
+            f"https://{wiki_host}/w/api.php",
+            params=q_params,
+            headers={"User-Agent": WIKI_API_UA},
+        )
+        _host_mark(wiki_host, True)
+        if r.status_code != 200:
+            return "", []
+        q_obj = r.json().get("query") or {}
+        pages = q_obj.get("pages") or {}
+        if not pages:
+            return "", []
+
+        def _norm_cjk(s: str) -> str:
+            return re.sub(r"[\s:：·\-—_~!！?？'\"《》「」『』（）()]+", "", _strip_wiki_disambig(s)).lower()
+
+        q_norm = _norm_cjk(nm)
+        # Sort by MediaWiki search relevance index (index=1 is top match)
+        best: tuple[int, str, str] | None = None
+        for p in pages.values():
+            if not isinstance(p, dict) or p.get("missing") is not None:
+                continue
+            lls = p.get("langlinks") or []
+            if not lls:
+                continue
+            en_raw = str(lls[0].get("*") or "").strip()
+            en_clean = _strip_wiki_disambig(en_raw)
+            if not en_clean or not re.search(r"[A-Za-z]", en_clean):
+                continue
+            local_t = str(p.get("title") or "")
+            l_norm = _norm_cjk(local_t)
+            cats = " ".join(str(c.get("title") or "") for c in (p.get("categories") or [])).lower()
+            is_vg = (
+                "video game" in en_raw.lower()
+                or any(k in cats for k in ("游戏", "遊戲", "ゲーム", "playstation", "nintendo", "xbox", "steam"))
+            )
+            rank_idx = int(p.get("index") or 9)
+            score = 0
+            if l_norm == q_norm:
+                score += 60
+            elif q_norm in l_norm or l_norm in q_norm:
+                score += 35
+            elif rank_idx == 1 and is_vg and abs(len(l_norm) - len(q_norm)) <= 3:
+                # Handles residual Simplified/Traditional character variants on zh.wikipedia top VG match
+                score += 30
+            if is_vg:
+                score += 40
+            if score >= 55 and (best is None or score > best[0]):
+                best = (score, en_clean[:120], _strip_wiki_disambig(local_t))
+        if best:
+            aliases = [x for x in (best[1], best[2]) if x]
+            return best[1], aliases
+    except (httpx.TransportError, httpx.TimeoutException):
+        _host_mark(wiki_host, False)
+    except Exception:
+        pass
+    return "", []
+
+
+def _score_wiki_game_page(
+    page: dict[str, Any],
+    en_name: str,
+    base_name: str,
+    target_year: int | None,
+    is_redirect: bool = False,
+) -> tuple[int, str, str]:
+    """Validate & rank a Wikipedia EN page candidate so series pages / mods / wrong remakes are never matched."""
+    if not isinstance(page, dict) or page.get("missing") is not None:
+        return -1, "", ""
+    title = str(page.get("title") or "").strip()
+    revs = page.get("revisions") or []
+    if not title or not revs:
+        return -1, "", ""
+    txt = str((revs[0].get("slots") or {}).get("main", {}).get("*") or "")
+    if not txt:
+        return -1, "", ""
+
+    clean_t = _strip_wiki_disambig(title)
+    title_matched = (
+        _mc_title_matches(base_name, en_name, clean_t, False)
+        or _mc_title_matches(en_name, en_name, clean_t, False)
+    )
+    if not title_matched:
+        # Allow official Wikipedia redirects for expanded/definitive editions (e.g. "Persona 5 Royal" -> "Persona 5",
+        # "Persona 4 Golden" -> "Persona 4"), while strictly rejecting unrelated redirects ("tModLoader" -> "Terraria")
+        # and numbered sequels ("Game 2" -> "Game")!
+        if is_redirect:
+            base_low = re.sub(r"[^a-z0-9]+", " ", base_name.lower()).strip()
+            clean_low = re.sub(r"[^a-z0-9]+", " ", clean_t.lower()).strip()
+            if clean_low and len(clean_low) >= 4 and base_low.startswith(clean_low + " "):
+                tail = base_low[len(clean_low) + 1 :].strip()
+                if tail and not re.search(r"(?:^|\s)(?:\d+|ii|iii|iv|vi|vii|viii|ix|xi|xii)(?:\s|$)", tail):
+                    title_matched = True
+        if not title_matched:
+            return -1, "", ""
+
+    has_vgr = bool(re.search(r"\{\{\s*(?:Video game reviews|VG reviews)\b", txt, re.I))
+    has_infobox_vg = bool(re.search(r"\{\{\s*Infobox video game\b", txt, re.I))
+    cats = " ".join(str(c.get("title") or "") for c in (page.get("categories") or [])).lower()
+    is_vg = has_vgr or has_infobox_vg or ("video games" in cats) or ("video game)" in title.lower())
+    if not is_vg:
+        return -1, "", ""
+
+    # Remake / wrong-year guard
+    page_year: int | None = None
+    m_ty = _WIKI_TITLE_YEAR_RE.search(title)
+    if m_ty:
+        page_year = int(m_ty.group(1))
+    elif has_infobox_vg:
+        ib = _extract_balanced_template(txt, r"Infobox video game", max_span=5000)
+        rel_p = _extract_template_param(ib, ("released", "release"))
+        yrs = [int(y) for y in re.findall(r"\b(19[789]\d|20[012]\d)\b", rel_p)]
+        if yrs:
+            page_year = min(yrs)
+
+    score = 0
+    if has_vgr:
+        score += 100
+    if has_infobox_vg:
+        score += 30
+    if clean_t.lower() == en_name.lower():
+        score += 25
+    elif clean_t.lower() == base_name.lower():
+        score += 18
+    if target_year is not None and page_year is not None:
+        diff = abs(page_year - target_year)
+        if diff == 0:
+            score += 30
+        elif diff <= 2:
+            score += 15
+        elif diff >= 5:
+            # Allow multi-generation remasters/ports on the original article ONLY if the title doesn't specify another year
+            if m_ty is not None:
+                return -1, "", ""
+            # Check if target year appears in the article's release/port section
+            if str(target_year) not in txt[:8000]:
+                score -= 40
+    return score, title, txt
+
+
+def fetch_wikipedia_reviews(
+    client: httpx.Client,
+    en_name: str,
+    release_year: int | None = None,
+    platform: str = "",
+    sub_platform: str = "",
+) -> list[dict[str, Any]]:
+    """Fetch verified IGN / GameSpot / Famitsu / Edge / OpenCritic / Metacritic scores from official Wikipedia EN API (0 AI tokens)."""
+    en = str(en_name or "").strip()
+    if len(en) < 2 or _host_blocked("en.wikipedia.org"):
+        return []
+    base = _strip_edition_suffix(en) or en
+    gy = _parse_release_year(release_year, en)
+
+    # Build up to 5 high-precision candidate page titles for a SINGLE batched MediaWiki API call
+    cand_titles: list[str] = []
+    def _add_c(t: str) -> None:
+        t_c = t.strip()
+        if t_c and t_c not in cand_titles:
+            cand_titles.append(t_c)
+
+    if gy is not None:
+        _add_c(f"{base} ({gy} video game)")
+    _add_c(f"{base} (video game)")
+    _add_c(base)
+    if en.lower() != base.lower():
+        _add_c(f"{en} (video game)")
+        _add_c(en)
+
+    def _query_pages(titles_list: list[str]) -> tuple[str, str]:
+        r = client.get(
+            "https://en.wikipedia.org/w/api.php",
+            params={
+                "action": "query",
+                "prop": "revisions|categories",
+                "rvprop": "content",
+                "rvslots": "main",
+                "cllimit": 20,
+                "redirects": 1,
+                "format": "json",
+                "titles": "|".join(titles_list[:6]),
+            },
+            headers={"User-Agent": WIKI_API_UA},
+        )
+        _host_mark("en.wikipedia.org", True)
+        if r.status_code != 200:
+            return "", ""
+        q_obj = r.json().get("query") or {}
+        pages = q_obj.get("pages") or {}
+        redir_targets = {str(rd.get("to") or "").strip() for rd in (q_obj.get("redirects") or []) if isinstance(rd, dict)}
+        best_sc, best_t, best_txt = -1, "", ""
+        for p in pages.values():
+            pt_raw = str((p or {}).get("title") or "").strip()
+            sc, pt, txt = _score_wiki_game_page(p, en, base, gy, is_redirect=(pt_raw in redir_targets))
+            if sc > best_sc:
+                best_sc, best_t, best_txt = sc, pt, txt
+        return (best_t, best_txt) if best_sc >= 80 else ("", "")
+
+    page_title, wikitext = "", ""
+    try:
+        page_title, wikitext = _query_pages(cand_titles)
+        if not wikitext:
+            # Fallback: 1 search call with strict title pre-filtering before fetching content
+            rs = client.get(
+                "https://en.wikipedia.org/w/api.php",
+                params={
+                    "action": "query",
+                    "list": "search",
+                    "srsearch": f'"{base}" video game',
+                    "srlimit": 4,
+                    "format": "json",
+                },
+                headers={"User-Agent": WIKI_API_UA},
+            )
+            _host_mark("en.wikipedia.org", True)
+            if rs.status_code == 200:
+                matched_titles: list[str] = []
+                for h in (rs.json().get("query") or {}).get("search") or []:
+                    ht = str(h.get("title") or "").strip()
+                    hc = _strip_wiki_disambig(ht)
+                    if ht and (_mc_title_matches(base, en, hc, False) or _mc_title_matches(en, en, hc, False)):
+                        matched_titles.append(ht)
+                if matched_titles:
+                    page_title, wikitext = _query_pages(matched_titles[:3])
+    except (httpx.TransportError, httpx.TimeoutException):
+        _host_mark("en.wikipedia.org", False)
+        return []
+    except Exception:
+        return []
+
+    if not wikitext:
+        return []
+
+    vgr = _extract_balanced_template(wikitext, r"Video game reviews|VG reviews", max_span=20000)
+    if not vgr:
+        return []
+
+    wiki_url = _wiki_article_url("en", page_title, "#Reception")
+    hints = _wiki_platform_hints(platform, sub_platform, en)
+    out: list[dict[str, Any]] = []
+
+    # 1. IGN (0-10)
+    raw_ign = _extract_template_param(vgr, ("IGN",))
+    if raw_ign:
+        sc10 = _wiki_pick_10_score(raw_ign, hints)
+        if sc10 is not None:
+            out.append({
+                "source": "ign",
+                "score100": round(sc10 * 10.0, 1),
+                "count": 1,
+                "method": "scrape",
+                "raw": f"{sc10:g}/10",
+                "label": "IGN 评测",
+                "url": _extract_first_url_for_host(raw_ign, "ign.com") or wiki_url,
+            })
+
+    # 2. GameSpot (0-10)
+    raw_gs = _extract_template_param(vgr, ("GSpot", "GameSpot"))
+    if raw_gs:
+        sc10 = _wiki_pick_10_score(raw_gs, hints)
+        if sc10 is not None:
+            out.append({
+                "source": "gamespot",
+                "score100": round(sc10 * 10.0, 1),
+                "count": 1,
+                "method": "scrape",
+                "raw": f"{sc10:g}/10",
+                "label": "GameSpot 评测",
+                "url": _extract_first_url_for_host(raw_gs, "gamespot.com") or wiki_url,
+            })
+
+    # 3. Famitsu (0-40)
+    raw_fam = _extract_template_param(vgr, ("Fam", "Famitsu"))
+    if raw_fam:
+        sc40 = _wiki_pick_famitsu_40(raw_fam, hints)
+        if sc40 is not None:
+            out.append({
+                "source": "famitsu",
+                "score100": round(sc40 * 2.5, 1),
+                "count": 4,
+                "method": "scrape",
+                "raw": f"{sc40}/40",
+                "label": famitsu_tier_label(sc40),
+                "url": _extract_first_url_for_host(raw_fam, "famitsu.com") or wiki_url,
+            })
+
+    # 4. Edge (0-10)
+    raw_edge = _extract_template_param(vgr, ("Edge",))
+    if raw_edge:
+        sc10 = _wiki_pick_10_score(raw_edge, hints)
+        if sc10 is not None:
+            out.append({
+                "source": "edge",
+                "score100": round(sc10 * 10.0, 1),
+                "count": 1,
+                "method": "scrape",
+                "raw": f"{sc10:g}/10",
+                "label": "Edge 杂志评测",
+                "url": wiki_url,
+            })
+
+    # 5. Metacritic Critic backup (0-100) — only wins if direct metacritic.com scrape missed or had fewer reviews
+    raw_mc = _extract_template_param(vgr, ("MC", "Metacritic"))
+    if raw_mc:
+        mc_hit = _wiki_pick_mc_100(raw_mc, hints)
+        if mc_hit is not None:
+            mc_sc, mc_cnt = mc_hit
+            out.append({
+                "source": "mc_critic",
+                "score100": float(mc_sc),
+                "count": mc_cnt,
+                "method": "scrape",
+                "raw": str(mc_sc),
+                "label": f"{mc_cnt} 家媒体" if mc_cnt else "Metascore",
+                "url": _extract_first_url_for_host(raw_mc, "metacritic.com") or wiki_url,
+            })
+
+    # 6. OpenCritic (extract URL + recommend% from Wikipedia -> fetch exact 0-100 Top Critic JSON-LD!)
+    raw_oc = _extract_template_param(vgr, ("OC", "OpenCritic"))
+    if gy is None or gy >= 2015:
+        oc_url = (
+            _extract_first_url_for_host(raw_oc, "opencritic.com/game/")
+            or _extract_first_url_for_host(vgr, "opencritic.com/game/")
+            or _extract_first_url_for_host(wikitext, "opencritic.com/game/")
+        )
+        if oc_url:
+            clean_oc = _clean_wiki_cell(raw_oc)
+            m_rec = re.search(r"(?<![\d.])(\d{1,3})\s*%", clean_oc)
+            rec_pct = int(m_rec.group(1)) if m_rec and 0 <= int(m_rec.group(1)) <= 100 else None
+            m_oc_cnt = re.search(r"(\d{1,4})\s+(?:critic\s+)?reviews?", clean_oc, re.I)
+            fb_cnt = int(m_oc_cnt.group(1)) if m_oc_cnt else 0
+            oc_rec = fetch_opencritic_page(
+                client, oc_url, en_name=en, release_year=gy, recommend_pct=rec_pct, fallback_count=fb_cnt
+            )
+            if oc_rec:
+                out.append(oc_rec)
+
+    return out
+
+
+def fetch_ja_wiki_famitsu(client: httpx.Client, names: list[str]) -> dict[str, Any] | None:
+    """Fallback Famitsu /40 cross-review lookup from Japanese Wikipedia for Japan-focused / retro titles."""
+    if _host_blocked("ja.wikipedia.org"):
+        return None
+    ja_cand = next((str(n).strip() for n in names if n and re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", str(n))), "")
+    if len(ja_cand) < 2:
+        return None
+    try:
+        r = client.get(
+            "https://ja.wikipedia.org/w/api.php",
+            params={
+                "action": "query",
+                "generator": "search",
+                "gsrsearch": f"{ja_cand} ファミ通 クロスレビュー",
+                "gsrlimit": 2,
+                "prop": "revisions",
+                "rvprop": "content",
+                "rvslots": "main",
+                "redirects": 1,
+                "format": "json",
+            },
+            headers={"User-Agent": WIKI_API_UA},
+        )
+        _host_mark("ja.wikipedia.org", True)
+        if r.status_code != 200:
+            return None
+        pages = (r.json().get("query") or {}).get("pages") or {}
+        q_norm = re.sub(r"[\s:：·\-—_~!！?？'\"《》「」『』（）()]+", "", ja_cand).lower()
+        for p in pages.values():
+            if not isinstance(p, dict) or p.get("missing") is not None:
+                continue
+            pt = str(p.get("title") or "")
+            pt_norm = re.sub(r"[\s:：·\-—_~!！?？'\"《》「」『』（）()]+", "", _strip_wiki_disambig(pt)).lower()
+            if not (q_norm in pt_norm or pt_norm in q_norm):
+                continue
+            revs = p.get("revisions") or []
+            if not revs:
+                continue
+            txt = str((revs[0].get("slots") or {}).get("main", {}).get("*") or "")
+            # Look for explicit Famitsu cross-review /40 mention (use (?<!\d) since \b fails after CJK/kana)
+            m_fam = re.search(r"(?:ファミ通[^\n。]{0,40}クロスレビュー|クロスレビュー)[^\n。]{0,45}(?<!\d)([1-4]\d)\s*/\s*40", txt)
+            if not m_fam:
+                m_fam = re.search(r"ファミ通[^\n。]{0,35}40点満点中\s*([1-4]\d)\s*点", txt)
+            if m_fam:
+                sc40 = int(m_fam.group(1))
+                if 10 <= sc40 <= 40:
+                    return {
+                        "source": "famitsu",
+                        "score100": round(sc40 * 2.5, 1),
+                        "count": 4,
+                        "method": "scrape",
+                        "raw": f"{sc40}/40",
+                        "label": famitsu_tier_label(sc40),
+                        "url": _wiki_article_url("ja", pt),
+                    }
+    except (httpx.TransportError, httpx.TimeoutException):
+        _host_mark("ja.wikipedia.org", False)
+    except Exception:
+        pass
+    return None
+
+
+# =============================================================================
 # AI: identity resolution + authoritative media enrichment + interpretation
 # =============================================================================
 
@@ -1776,6 +2597,8 @@ def _fetch_en_public_sources(
         jobs.append(lambda: fetch_mc_bundle(client, en, release_year=rel_yr) or (
             [r] if ("mc_critic" not in already_have and (r := fetch_mc_via_steam(client, "", en))) else []
         ))
+    if any(k not in already_have for k in ("ign", "gamespot", "famitsu", "edge", "opencritic", "mc_critic")):
+        jobs.append(lambda: fetch_wikipedia_reviews(client, en, release_year=rel_yr, platform=plat_str, sub_platform=sub_plat))
     if "backloggd" not in already_have:
         jobs.append(lambda: fetch_backloggd(client, en, release_year=rel_yr))
     if is_retro and "launchbox" not in already_have:
@@ -1847,7 +2670,7 @@ def _apply_ai_enrichment(
     ai_aliases = [str(x).strip() for x in (ai.get("aliases") or []) if str(x).strip()]
     probed_l = {x.lower() for x in (already_probed or set()) if x}
     verified_have = _protected_for_ai(existing, found)
-    _EN_VERIFIED_SRCS = ("mc_critic", "mc_user", "backloggd", "launchbox", "xbox_store")
+    _EN_VERIFIED_SRCS = ("mc_critic", "mc_user", "backloggd", "launchbox", "xbox_store", "ign", "gamespot", "famitsu", "edge", "opencritic")
     had_en_verified = any(s in verified_have for s in _EN_VERIFIED_SRCS)
 
     if cand and re.search(r"[A-Za-z]", cand) and not en_name:
@@ -1876,6 +2699,7 @@ def _apply_ai_enrichment(
                     "mc_critic" not in cur_v
                     or "mc_user" not in cur_v
                     or "backloggd" not in cur_v
+                    or any(k not in cur_v for k in ("ign", "gamespot", "famitsu", "edge", "opencritic"))
                     or ("launchbox" not in cur_v and (_is_retro_platform(plat_str, str(game.get("sub_platform") or "")) or int(rel_yr or 2025) <= 2012))
                     or ("xbox_store" not in cur_v and plat_str not in ("模拟器", "掌机实机"))
                 ):
@@ -1983,7 +2807,7 @@ def refresh_game_ratings(
         if progress_cb:
             progress_cb(18, f"正在查询公开评分源（{en_name or name}）...")
 
-        # Phase 1: ALL fast public sources FIRST (Steam + Metacritic Critic & User + Bangumi + Backloggd + LaunchBox + Xbox/IGDB/OC)
+        # Phase 1: ALL fast public sources FIRST (Steam + Metacritic + Wikipedia/IGN/GS/Famitsu/Edge/OpenCritic + Bangumi + Backloggd + LaunchBox + Xbox/IGDB)
         phase1_jobs: list[Callable[[], Any]] = []
         if appid and appid.isdigit():
             phase1_jobs.append(lambda: fetch_steam(client, appid))
@@ -1991,6 +2815,7 @@ def refresh_game_ratings(
         phase1_jobs.append(lambda: fetch_bangumi(client, [name, *en_cands[:2], *aliases_existing]))
         if en_name:
             phase1_jobs.append(lambda: fetch_mc_bundle(client, en_name, release_year=rel_yr))
+            phase1_jobs.append(lambda: fetch_wikipedia_reviews(client, en_name, release_year=rel_yr, platform=plat_str, sub_platform=sub_plat))
             phase1_jobs.append(lambda: fetch_backloggd(client, en_name, release_year=rel_yr))
             if is_retro:
                 phase1_jobs.append(lambda: fetch_launchbox(client, en_name, sub_plat))
@@ -2037,7 +2862,7 @@ def refresh_game_ratings(
             return {"ok": False, "game_id": game_id, "fetched": [], "cancelled": True}
 
         # Fallback English probe: if primary en_name got 0 verified English hits, try alias / ROM-stem English titles
-        _EN_VERIFIED_SRCS = ("mc_critic", "mc_user", "backloggd", "launchbox", "xbox_store")
+        _EN_VERIFIED_SRCS = ("mc_critic", "mc_user", "backloggd", "launchbox", "xbox_store", "ign", "gamespot", "famitsu", "edge", "opencritic")
         if not any(s in found for s in _EN_VERIFIED_SRCS) and len(en_cands) > 1:
             for alt_en in en_cands[1:3]:
                 if cancel_event and cancel_event.is_set():
@@ -2062,25 +2887,56 @@ def refresh_game_ratings(
             db.update_game_rating_meta(game_id, {"en_name": en_name[:120]})
             g = {**g, "en_name": en_name[:120]}
 
-        # Free English title discovered from Bangumi -> fetch English public sources before AI!
-        if bgm_en and not en_name:
-            en_name = bgm_en[:120]
-            probed_en.add(en_name.lower())
-            db.update_game_rating_meta(game_id, {"en_name": en_name})
-            g = {**g, "en_name": en_name}
-            _fetch_en_public_sources(
-                client, en_name, g, settings, already_have=set(found.keys()),
-                put=put, parallel_sources=parallel_sources, cancel_event=cancel_event,
-            )
+        # Free English title discovered from Bangumi or zh/ja Wikipedia langlinks -> fetch English public sources BEFORE AI!
+        if not en_name:
+            free_en = bgm_en
+            if not free_en and not (cancel_event and cancel_event.is_set()):
+                wiki_en, wiki_als = fetch_wikipedia_en_title(client, name)
+                if wiki_en:
+                    free_en = wiki_en
+                    alias_bag.extend(wiki_als)
+            if free_en:
+                en_name = free_en[:120]
+                probed_en.add(en_name.lower())
+                db.update_game_rating_meta(game_id, {"en_name": en_name})
+                g = {**g, "en_name": en_name}
+                _fetch_en_public_sources(
+                    client, en_name, g, settings, already_have=set(found.keys()),
+                    put=put, parallel_sources=parallel_sources, cancel_event=cancel_event,
+                )
+
+        # Free Japanese Wikipedia Famitsu /40 fallback for Japanese / console / retro games when Famitsu still missing
+        if (
+            "famitsu" not in found
+            and "famitsu" not in manual
+            and not (cancel_event and cancel_event.is_set())
+            and (is_retro or plat_str in ("Switch / NS2", "PlayStation") or bool(re.search(r"[\u3040-\u30ff]", " ".join([name, *aliases_existing]))))
+        ):
+            ja_fam = fetch_ja_wiki_famitsu(client, [name, *aliases_existing])
+            if ja_fam:
+                put(ja_fam)
 
         # Phase 2: Shared AI enrichment check (identical to batch_refresh / Smart Organize)
         merged_after_p1 = {**existing, **found}
         needs_ai, want_fill = _needs_ai_enrichment(g, existing_map=merged_after_p1)
         patch: dict[str, Any] = {}
         if use_ai and needs_ai:
+            note_only_single = bool(en_name and not want_fill)
             if progress_cb:
-                progress_cb(56, f"公开源命中 {len(found)} 项，正在联网 AI 核验补充权威评分与解读...")
-            ai = _ai_enrich(g, merged_after_p1, want_fill=want_fill, settings=settings, cancel_event=cancel_event)
+                progress_cb(
+                    56,
+                    f"公开源已命中 {len(found)} 项，正在生成一句话口碑点评..."
+                    if note_only_single
+                    else f"公开源命中 {len(found)} 项，正在 AI 核验补充权威评分与解读...",
+                )
+            ai = _ai_enrich(
+                g,
+                merged_after_p1,
+                want_fill=want_fill,
+                settings=settings,
+                cancel_event=cancel_event,
+                allow_web_search=(not note_only_single),
+            )
             if ai:
                 if progress_cb:
                     progress_cb(80, "正在按 AI 核验结果回查公开评分并汇总...")
@@ -2197,10 +3053,13 @@ def _ai_enrich_batch(
                 cancel_event=cancel_event,
             )
             parsed = ai_service._extract_json(res.get("text") or "") or {}
+            valid_ids = {int(g["id"]) for g in batch}
             out: dict[int, dict[str, Any]] = {}
             for it in (parsed.get("items") or []):
                 if isinstance(it, dict) and str(it.get("id") or "").isdigit():
-                    out[int(it["id"])] = it
+                    gid_i = int(it["id"])
+                    if gid_i in valid_ids:
+                        out[gid_i] = it
             if out:
                 return out
         except Exception as exc:
@@ -2212,6 +3071,75 @@ def _ai_enrich_batch(
                         return {}
                 else:
                     time.sleep(1.2)
+    return {}
+
+
+def _ai_notes_only_batch(
+    batch: list[dict[str, Any]],
+    settings: dict[str, Any],
+    cancel_event: Any = None,
+) -> dict[int, str]:
+    """Ultra-cheap batched one-liner `gc_score_note` generator (30 games/call, MINIMAL thinking, ZERO web search).
+
+    Used for games whose authoritative ratings were already fully scraped locally so we keep high-quality
+    Chinese reputation notes at ~5% of the cost of full rating enrichment.
+    """
+    from app import ai_service
+
+    cfg = ai_service._resolve_provider(settings, tier="vision")
+    if cfg.get("requires_key", True) and not cfg.get("api_key"):
+        cfg = ai_service._resolve_provider(settings, tier="writer")
+    if cfg.get("requires_key", True) and not cfg.get("api_key"):
+        return {}
+    fast_cfg = ai_service.cap_batch_thinking(cfg, "MINIMAL")
+
+    lines = [
+        f"- id={g['id']} | 《{g['name']}》"
+        + (f" ({g.get('en_name')})" if g.get("en_name") else "")
+        + f" | {g.get('platform')}{('/' + g['sub_platform']) if g.get('sub_platform') else ''} | "
+        f"{g.get('release_year') or '未知'} | 已有评分:{g.get('_have') or '无'}"
+        for g in batch
+    ]
+    prompt = (
+        "你是资深游戏编辑。以下游戏均已获取真实权威评分，请仅基于已有评分与游戏口碑，"
+        "为每款写一句 15~35 字的中文「一句话口碑定位」（凝练准确、客观有趣、不编造数据；不认识填 \"\"）。\n\n"
+        "【游戏列表】\n" + "\n".join(lines) + "\n\n"
+        '仅返回严格 JSON：{"items": [{"id": 123, "note": "重新定义开放世界自由度的标杆之作"}]}'
+    )
+    for attempt in range(2):
+        if cancel_event and cancel_event.is_set():
+            return {}
+        try:
+            res = ai_service._call_llm(
+                fast_cfg,
+                [{"type": "text", "text": prompt}],
+                expect_json=True,
+                temperature=0.25,
+                use_google_search=False,
+                cancel_event=cancel_event,
+            )
+            parsed = ai_service._extract_json(res.get("text") or "") or {}
+            valid_ids = {int(g["id"]) for g in batch}
+            out: dict[int, str] = {}
+            for it in (parsed.get("items") or []):
+                if isinstance(it, dict) and str(it.get("id") or "").isdigit():
+                    gid_i = int(it["id"])
+                    if gid_i not in valid_ids:
+                        continue
+                    note = re.sub(r"\s+", " ", str(it.get("note") or "").strip())[:120]
+                    if len(note) >= 4:
+                        out[gid_i] = note
+            if out:
+                return out
+        except Exception as exc:
+            if ai_service._is_non_retryable_ai_error(exc) or "鉴权失败" in str(exc) or "401" in str(exc) or "403" in str(exc):
+                raise
+            if attempt == 0:
+                if cancel_event is not None and hasattr(cancel_event, "wait"):
+                    if cancel_event.wait(1.0):
+                        return {}
+                else:
+                    time.sleep(1.0)
     return {}
 
 
@@ -2227,9 +3155,11 @@ def batch_refresh(
     batch_web_search: bool | None = None,
 ) -> dict[str, Any]:
     """Two-stage high-throughput batch refresh aligned 100% with `refresh_game_ratings` (Game Detail):
-    Stage 1: Pure public APIs at full concurrency (12-way, zero AI stalls).
-    Stage 2: Batched AI enrichment (10 games/call, up to 8-way concurrent) using the exact same
-             `_needs_ai_enrichment`, `_protected_for_ai`, and `_apply_ai_enrichment` rules as Game Detail.
+    Stage 1: Pure public APIs & free local scrapers (Steam / Metacritic / Wikipedia EN+ZH+JA / OpenCritic /
+             Bangumi / Backloggd / LaunchBox / Xbox) at full concurrency (12-way, zero AI stalls).
+    Stage 2: Two-tier batched AI enrichment (up to 8-way concurrent):
+             - Tier 2A: Games still missing authoritative ratings/en_name (12/call cost-saving, 5/call web search).
+             - Tier 2B: Games already fully scored locally that only need a concise `gc_score_note` (30/call, 0 search).
     """
     from app.config import is_demo_or_trial_game
 
@@ -2392,7 +3322,9 @@ def batch_refresh(
             finally:
                 ex.shutdown(wait=(abort_exc is None), cancel_futures=(abort_exc is not None))
 
-        # -------- Stage 2: Batched AI Enrichment (12 games/call in cost-saving mode; 5/call when live batch search is enabled) --------
+        # -------- Stage 2: Two-Tier Batched AI Enrichment --------
+        # Tier 2A: Games that genuinely still need score/en_name enrichment after local scrapers (12/batch cost-saving; 5/batch web search)
+        # Tier 2B: Games already fully scored by local Wikipedia/MC/OC/Steam/Backloggd that ONLY miss `gc_score_note` (30/batch, 0 web search!)
         if abort_exc is None and use_ai and need_ai_list:
             from app import ai_service as _ais
             _rcfg = _ais._resolve_provider(settings, tier="vision")
@@ -2401,16 +3333,38 @@ def batch_refresh(
             eff_batch_search = bool(
                 settings.get("ai_batch_web_search", False) if batch_web_search is None else batch_web_search
             )
-            # Only shrink batches to 5 when paid live web search is explicitly requested; otherwise pack 12/call (2.4x fewer calls!)
+            score_ai_pool: list[dict[str, Any]] = []
+            note_only_pool: list[dict[str, Any]] = []
+            for g_need in need_ai_list:
+                if bool(g_need.get("_want_fill", True)) or not _extract_en_name(g_need):
+                    score_ai_pool.append(g_need)
+                else:
+                    note_only_pool.append(g_need)
+
+            # Only shrink batches to 5 when paid live web search is explicitly requested; otherwise pack 12/call
             chunk_size = 5 if (eff_batch_search and _rcfg.get("provider") == "gemini") else 12
-            chunks = [need_ai_list[i : i + chunk_size] for i in range(0, len(need_ai_list), chunk_size)]
-            ai_workers = max(1, min(8, eff_workers, len(chunks)))
+            score_chunks = [score_ai_pool[i : i + chunk_size] for i in range(0, len(score_ai_pool), chunk_size)]
+            note_chunks = [note_only_pool[i : i + 30] for i in range(0, len(note_only_pool), 30)]
+            total_ai_batches = len(score_chunks) + len(note_chunks)
+            ai_workers = max(1, min(8, eff_workers, max(1, total_ai_batches)))
             mode_tag = "联网搜索" if eff_batch_search else "省钱模式"
             if progress_cb:
                 progress_cb(
                     stage1_split,
-                    f"AI 批量补全（{mode_tag} · {ai_workers}路并发）：共 {len(need_ai_list)} 款待补全游戏，分 {len(chunks)} 批...",
+                    f"AI 补充（{mode_tag} · {ai_workers}路并发）：补分 {len(score_ai_pool)} 款 + 仅写点评 {len(note_only_pool)} 款，共 {total_ai_batches} 批...",
                 )
+
+            def _stage2_note_chunk(batch: list[dict[str, Any]]) -> list[int]:
+                if cancel_event and cancel_event.is_set():
+                    return []
+                notes_map = _ai_notes_only_batch(batch, settings, cancel_event=cancel_event)
+                updated_ids: list[int] = []
+                for gid, note_txt in notes_map.items():
+                    if cancel_event and cancel_event.is_set():
+                        break
+                    db.update_game_rating_meta(gid, {"gc_score_note": note_txt})
+                    updated_ids.append(gid)
+                return updated_ids
 
             def _stage2_chunk(batch: list[dict[str, Any]]) -> list[int]:
                 if cancel_event and cancel_event.is_set():
@@ -2506,7 +3460,14 @@ def batch_refresh(
 
             done_c = 0
             aex = ThreadPoolExecutor(max_workers=ai_workers, thread_name_prefix="gc-ratings-ai")
-            afuts = {aex.submit(_stage2_chunk, ch): idx for idx, ch in enumerate(chunks, 1)}
+            afuts: dict[Any, int] = {}
+            b_idx = 0
+            for ch in score_chunks:
+                b_idx += 1
+                afuts[aex.submit(_stage2_chunk, ch)] = b_idx
+            for ch in note_chunks:
+                b_idx += 1
+                afuts[aex.submit(_stage2_note_chunk, ch)] = b_idx
             try:
                 for fut in as_completed(afuts):
                     done_c += 1
@@ -2524,8 +3485,8 @@ def batch_refresh(
                             from app.task_manager import TaskCancelledError
                             raise TaskCancelledError("任务已被用户撤销")
                         if progress_cb:
-                            pct = stage1_split + int(done_c / max(1, len(chunks)) * (100 - stage1_split))
-                            progress_cb(pct, f"AI 批量补全 ({ai_workers}路并发) [{done_c}/{len(chunks)}批 · 总命中 {len(ok_ids)}/{total}]")
+                            pct = stage1_split + int(done_c / max(1, total_ai_batches) * (100 - stage1_split))
+                            progress_cb(pct, f"AI 批量补充 ({ai_workers}路并发) [{done_c}/{total_ai_batches}批 · 总命中 {len(ok_ids)}/{total}]")
                     except BaseException as exc:
                         abort_exc = exc
                         for f in afuts:

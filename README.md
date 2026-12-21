@@ -1,4 +1,4 @@
-# GameChronicle · 你的全平台个人游戏回忆录 (`v1.1.2`)
+# GameChronicle · 你的全平台个人游戏回忆录 (`v1.1.3`)
 
 > **免费个人自用 · 严禁商用**：本项目为个人非商业开源项目（详见 [LICENSE](./LICENSE) 与 [NOTICE.md](./NOTICE.md)），欢迎玩家免费自用、学习交流，严禁任何形式的倒卖、打包收费或商业用途。
 
@@ -53,7 +53,7 @@
 - **无需安装 Python**：正式发行版压缩包已经把运行环境和全部必要组件直接打包在里面了，**下载解压后就能直接用，不用自己装 Python，也不用首次启动等联网下依赖**。
 
 ### 三步上手（推荐，解压即用）
-1. 去 [GitHub Releases](https://github.com/ZeldaBreath/GameChronicle/releases) 下载最新主包 **`GameChronicle-v1.1.2.zip`**，随便解压到电脑上哪个文件夹都行（支持中文路径和空格，比如 `D:\游戏工具\GameChronicle`）。
+1. 去 [GitHub Releases](https://github.com/ZeldaBreath/GameChronicle/releases) 下载最新主包 **`GameChronicle-v1.1.3.zip`**，随便解压到电脑上哪个文件夹都行（支持中文路径和空格，比如 `D:\游戏工具\GameChronicle`）。
 2. 双击文件夹里的 **`start_gamechronicle.bat`**（以后平时用双击 **`start_silent.vbs`** 就不会弹黑框）：
    - 软件会直接启动并缩到右下角托盘，同时自动弹出浏览器打开界面，几秒钟就能开始使用。
 3. **想要雪窗伙伴的 2,000 句中/日语音包？（可选）**

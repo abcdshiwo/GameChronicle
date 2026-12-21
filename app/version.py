@@ -8,7 +8,7 @@ from typing import Any
 from app.config import BASE_DIR
 
 APP_NAME = "GameChronicle"
-APP_VERSION = "1.1.2"
+APP_VERSION = "1.1.3"
 DEFAULT_UPDATE_REPO = "ZeldaBreath/GameChronicle"
 DEFAULT_UPDATE_BRANCH = "main"
 

@@ -18,6 +18,8 @@
   <link rel="stylesheet" href="/static/layout_editor.css" />
   <link rel="stylesheet" href="/static/emulator_center.css" />
   <link rel="stylesheet" href="/static/vnext_features.css" />
+  <link rel="stylesheet" href="/static/craft_themes.css" />
+  <link rel="stylesheet" href="/static/kinetic_fx.css" />
   <script type="importmap">
     {
       "imports": {
@@ -62,7 +64,7 @@
         </button>
       </nav>
 
-      <button type="button" class="sidebar-theme-btn" id="btnOpenThemeModal" title="切换二次元预设或自定义主题与壁纸">
+      <button type="button" class="sidebar-theme-btn" id="btnOpenThemeModal" title="切换精选主题、经典皮肤或自定义配色与壁纸">
         <span>🎨 主题皮肤</span>
         <span class="muted" id="sbThemeName" style="font-size:11.5px">蓝染金箔 · 浮世绘</span>
       </button>
@@ -1115,7 +1117,7 @@
           <div class="panel span-2" id="settingsFxPanel">
             <div class="panel-head" style="margin-bottom:12px">
               <div>
-                <h3>✨ 二次元视觉动效与 UI 音效设置</h3>
+                <h3>✨ 视觉动效与 UI 音效设置</h3>
                 <span class="muted">所有特效均即时生效且随时可关；切到后台或检测到游戏运行时粒子动画自动完全休眠（0% 占帧）</span>
               </div>
               <div class="row-inline" style="gap:8px;flex-wrap:wrap">
@@ -1184,8 +1186,8 @@
               <label class="fx-toggle-item">
                 <input type="checkbox" id="setFxCountup" />
                 <div>
-                  <strong>🔢 数字滚动递增 & 轻弹入场</strong>
-                  <span class="muted">总览时长/成就数丝滑递增，页面切换更生动</span>
+                  <strong>🔢 动态转场与微交互</strong>
+                  <span class="muted">封面转场、聚光边框与数字递增</span>
                 </div>
               </label>
 
@@ -1203,6 +1205,7 @@
                 </div>
                 <select id="setFxSoundPack" class="input input-sm" style="width:142px">
                   <option value="switch">Switch 清脆咔哒</option>
+                  <option value="console">PS5 主机拟物音</option>
                   <option value="anime">日系治愈星铃</option>
                   <option value="retro">复古 8-bit 像素</option>
                 </select>
@@ -2215,79 +2218,69 @@
 
   <!-- MODAL: THEME STUDIO (ANIME PRESETS + CUSTOM COLORS + WALLPAPER) -->
   <div class="modal-backdrop" id="themeModal">
-    <div class="modal modal-lg" style="max-width:780px">
+    <div class="modal modal-lg" style="max-width:760px">
       <div class="modal-head">
-        <div class="row-inline" style="gap:10px;flex-wrap:wrap">
-          <h3>🎨 主题工坊 · 二次元皮肤与自定义外观</h3>
-          <span class="badge badge-green" id="thPreviewBadge">当前预览：蓝染金箔 · 浮世绘</span>
+        <div class="row-inline" style="gap:10px;flex-wrap:wrap;flex:1;min-width:0">
+          <h3 style="flex:0 1 auto">主题外观</h3>
+          <span class="badge badge-green" id="thPreviewBadge">蓝染金箔 · 浮世绘</span>
         </div>
-        <button type="button" class="icon-btn" id="btnCloseThemeX">✕</button>
+        <button type="button" class="icon-btn" id="btnCloseThemeX" style="margin-left:auto;flex-shrink:0">✕</button>
       </div>
       <div class="modal-body">
         <div class="form-row">
-          <label class="field-label">1. 选择主题预设（一键套用并同步下方色板）</label>
           <div class="theme-preset-grid" id="themePresetGrid"></div>
         </div>
 
-        <div class="interval-box" style="margin-bottom:14px">
-          <label class="field-label" style="margin-bottom:8px">2. 基于当前主题微调配色（可选 · 切换明暗会自动匹配协调底色）</label>
-          <div class="form-grid-2">
+        <div class="interval-box" style="margin-bottom:12px">
+          <label class="field-label" style="margin-bottom:8px">配色微调</label>
+          <div style="display:grid;grid-template-columns:1.4fr repeat(3, 1fr);gap:10px;align-items:end">
             <div>
-              <label class="field-label">明暗基调</label>
+              <label class="field-label">明暗</label>
               <select id="thCustomMode" class="input input-sm">
-                <option value="dark">深色暗夜基调</option>
-                <option value="light">清透浅色基调（二次元手账风）</option>
+                <option value="dark">深色</option>
+                <option value="light">浅色</option>
               </select>
             </div>
             <div>
-              <label class="field-label">主强调色（按钮 / 高亮 / 导航）</label>
-              <div class="theme-color-row">
-                <input type="color" id="thCustomAccent" class="theme-color-input" value="#ff7eb6" />
-                <span class="muted" style="font-size:12px">点击色块自由调色</span>
-              </div>
+              <label class="field-label">强调色</label>
+              <input type="color" id="thCustomAccent" class="theme-color-input" value="#ff7eb6" />
             </div>
             <div>
-              <label class="field-label">辅助点缀色（徽章 / 标签）</label>
-              <div class="theme-color-row">
-                <input type="color" id="thCustomCyan" class="theme-color-input" value="#7dd3fc" />
-                <span class="muted" style="font-size:12px">用于录像 / 存档 / 子平台徽章</span>
-              </div>
+              <label class="field-label">点缀色</label>
+              <input type="color" id="thCustomCyan" class="theme-color-input" value="#7dd3fc" />
             </div>
             <div>
-              <label class="field-label">页面背景基色</label>
-              <div class="theme-color-row">
-                <input type="color" id="thCustomBg" class="theme-color-input" value="#150e1c" />
-                <span class="muted" style="font-size:12px">渐变主底色</span>
-              </div>
+              <label class="field-label">背景色</label>
+              <input type="color" id="thCustomBg" class="theme-color-input" value="#150e1c" />
             </div>
           </div>
         </div>
 
         <div class="interval-box">
-          <label class="field-label" style="margin-bottom:8px">3. 二次元自定义背景壁纸 / 游戏 CG 立绘（可与任意主题叠加）</label>
+          <label class="field-label" style="margin-bottom:8px">自定义壁纸</label>
           <div class="row-inline" style="gap:8px;flex-wrap:wrap;margin-bottom:10px">
             <input type="file" id="thBgFile" accept="image/*" style="display:none" />
-            <button type="button" class="btn btn-sm btn-outline" id="btnUploadThemeBg">🖼 上传本地二次元壁纸 / CG</button>
-            <button type="button" class="btn btn-sm btn-ghost" id="btnClearThemeBg">清除背景图</button>
-            <span class="muted" id="thBgStatus">当前未使用背景图</span>
+            <button type="button" class="btn btn-sm btn-outline" id="btnUploadThemeBg">上传图片</button>
+            <button type="button" class="btn btn-sm btn-ghost" id="btnClearThemeBg">清除</button>
+            <span class="muted" id="thBgStatus" style="font-size:12px">未使用</span>
           </div>
           <div class="form-grid-2">
             <div>
-              <label class="field-label">壁纸不透明度：<strong id="thBgOpacityVal">28%</strong></label>
+              <label class="field-label">不透明度 <strong id="thBgOpacityVal">28%</strong></label>
               <input type="range" id="thBgOpacity" min="5" max="80" step="1" value="28" style="width:100%" />
             </div>
             <div>
-              <label class="field-label">背景柔化模糊度：<strong id="thBgBlurVal">4px</strong></label>
+              <label class="field-label">模糊度 <strong id="thBgBlurVal">4px</strong></label>
               <input type="range" id="thBgBlur" min="0" max="20" step="1" value="4" style="width:100%" />
             </div>
           </div>
         </div>
       </div>
       <div class="modal-foot">
-        <button type="button" class="btn btn-ghost" id="btnResetTheme" title="恢复默认「蓝染金箔 · 浮世绘」主题、配色并清除自定义壁纸">↺ 恢复默认设置</button>
+        <button type="button" class="btn btn-ghost" id="btnResetTheme" title="恢复默认主题与配色">恢复默认</button>
         <div class="spacer"></div>
         <button type="button" class="btn btn-ghost" id="btnCancelTheme">取消</button>
-        <button type="button" class="btn btn-accent" id="btnSaveTheme">💾 保存主题设置</button>
+        <button type="button" class="btn btn-accent" id="btnSaveTheme">保存</button>
       </div>
     </div>
   </div>
@@ -2624,10 +2617,11 @@
 
   <script src="/static/app.js?v=2"></script>
   <script src="/static/anime_fx.js"></script>
+  <script src="/static/kinetic_fx.js"></script>
   <script src="/static/recap_studio.js"></script>
   <script src="/static/recap_film.js"></script>
   <script src="/static/secret_arcade_boot.js"></script>
-  <script type="module" src="/static/secret_3d_girl.js?v=35"></script>
+  <script type="module" src="/static/secret_3d_girl.js?v=38"></script>
   <script src="/static/power_features.js"></script>
   <script src="/static/ratings_ui.js"></script>
   <script src="/static/smart_organize.js"></script>

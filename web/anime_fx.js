@@ -130,7 +130,7 @@
     if (fxRuntime.audioCtx.state === "suspended") {
       try { await fxRuntime.audioCtx.resume(); } catch { }
     }
-    return fxRuntime.audioCtx;
+    return fxRuntime.audioCtx.state === "running" ? fxRuntime.audioCtx : null;
   }
 
   function _tone(ctx, freq, startOffset, dur, type = "sine", vol = 0.16, endFreq = null) {
@@ -155,6 +155,37 @@
     _tone(ctx, freq * 2, startOffset, dur * 0.65, "sine", vol * 0.32);
   }
 
+  function _filteredNoise(ctx, startOffset, dur, freq = 1400, q = 1.6, vol = 0.08, endFreq = null) {
+    const safeDur = Math.max(0.01, Number(dur) || 0.05);
+    const safeVol = Math.max(0.0002, Number(vol) || 0.05);
+    const safeFreq = Math.max(40, Number(freq) || 1400);
+    const sampleRate = ctx.sampleRate || 44100;
+    const len = Math.max(256, Math.floor(sampleRate * safeDur));
+    const buf = ctx.createBuffer(1, len, sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (len * 0.42));
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    const flt = ctx.createBiquadFilter();
+    flt.type = "bandpass";
+    const now = ctx.currentTime + Math.max(0, Number(startOffset) || 0);
+    flt.frequency.setValueAtTime(safeFreq, now);
+    if (endFreq && endFreq > 0) flt.frequency.exponentialRampToValueAtTime(Math.max(40, endFreq), now + safeDur);
+    flt.Q.setValueAtTime(Math.max(0.1, Number(q) || 1.6), now);
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.exponentialRampToValueAtTime(safeVol, now + Math.min(0.012, safeDur * 0.25));
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + safeDur);
+    src.connect(flt);
+    flt.connect(gain);
+    gain.connect(ctx.destination);
+    src.onended = () => {
+      try { src.disconnect(); flt.disconnect(); gain.disconnect(); } catch { }
+    };
+    src.start(now);
+    src.stop(now + safeDur + 0.02);
+  }
+
   window.playAnimeSfx = async (kind = "click", force = false, packOverride = "") => {
     if (!force && !_fxFlag("fx_sound", false)) return;
     try {
@@ -163,8 +194,32 @@
       const selEl = document.getElementById("setFxSoundPack");
       const pack = packOverride || _s().fx_sound_pack || (selEl ? selEl.value : "") || "switch";
 
+      if (kind === "transition") {
+        // Silky PS5 / Switch screen glide whoosh
+        _filteredNoise(ctx, 0, 0.16, 420, 1.4, 0.09, 1380);
+        _tone(ctx, 260, 0, 0.12, "sine", 0.06, 420);
+        return;
+      }
+      if (kind === "flip") {
+        // Crisp physical box / card flip air flick
+        _filteredNoise(ctx, 0, 0.11, 950, 2.2, 0.11, 2100);
+        _tone(ctx, 340, 0.01, 0.065, "triangle", 0.09, 620);
+        return;
+      }
+      if (kind === "stamp") {
+        // Weighted physical collector stamp thump + crisp ink latch
+        _tone(ctx, 135, 0, 0.09, "sine", 0.22, 58);
+        _filteredNoise(ctx, 0.008, 0.055, 1650, 1.8, 0.11, 680);
+        _tone(ctx, 740, 0.045, 0.12, "triangle", 0.09, 980);
+        return;
+      }
+
       if (kind === "click") {
-        if (pack === "anime") {
+        if (pack === "console") {
+          // Warm damped PS5 glass/ceramic tap
+          _tone(ctx, 320, 0, 0.045, "sine", 0.14, 190);
+          _filteredNoise(ctx, 0, 0.032, 2200, 3.0, 0.06);
+        } else if (pack === "anime") {
           _bellNote(ctx, 1174.66, 0, 0.14, 0.12);
           _bellNote(ctx, 1567.98, 0.035, 0.16, 0.09);
         } else if (pack === "retro") {
@@ -175,7 +230,11 @@
           _tone(ctx, 180, 0, 0.028, "sine", 0.14, 95);
         }
       } else if (kind === "nav") {
-        if (pack === "anime") {
+        if (pack === "console") {
+          // Soft airy PS5 menu glide tick
+          _tone(ctx, 440, 0, 0.065, "sine", 0.11, 587.33);
+          _filteredNoise(ctx, 0, 0.04, 1800, 2.6, 0.045, 2400);
+        } else if (pack === "anime") {
           _bellNote(ctx, 880, 0, 0.18, 0.12);
           _bellNote(ctx, 1318.5, 0.06, 0.22, 0.13);
         } else if (pack === "retro") {
@@ -188,7 +247,12 @@
       } else if (kind === "gacha_tick") {
         _tone(ctx, 740, 0, 0.06, pack === "retro" ? "square" : "triangle", 0.14, 1180);
       } else if (kind === "gacha_ssr" || kind === "ach") {
-        if (pack === "anime") {
+        if (pack === "console") {
+          // Resonant PlayStation-inspired glass fifth chord
+          [392.0, 587.33, 783.99, 1174.66].forEach((f, idx) =>
+            _bellNote(ctx, f, idx * 0.065, 0.42, 0.11)
+          );
+        } else if (pack === "anime") {
           [523.25, 659.25, 783.99, 1046.5, 1318.5, 1567.98].forEach((f, idx) =>
             _bellNote(ctx, f, idx * 0.07, 0.34, 0.13)
           );
@@ -204,7 +268,10 @@
           );
         }
       } else if (kind === "mascot") {
-        if (pack === "anime") {
+        if (pack === "console") {
+          _bellNote(ctx, 587.33, 0, 0.18, 0.10);
+          _bellNote(ctx, 880.0, 0.06, 0.24, 0.10);
+        } else if (pack === "anime") {
           _bellNote(ctx, 987.77, 0, 0.16, 0.12);
           _bellNote(ctx, 1479.98, 0.07, 0.22, 0.12);
         } else if (pack === "retro") {
@@ -222,6 +289,7 @@
      2. THEME-REACTIVE AMBIENT PARTICLE ENGINE (Auto-pauses when hidden/gaming)
      ===================================================================== */
   function _shouldParticlesRun() {
+    if (document.documentElement.dataset.themeCraft === "1") return false;
     if (!_fxFlag("fx_particles", true)) return false;
     if (document.hidden || !fxRuntime.windowFocused) return false;
     if (window.state && window.state.status && (window.state.status.active_game || window.state.status.active_session_id)) return false;
@@ -654,6 +722,7 @@
         if (btn.classList.contains("nav-item")) window.playAnimeSfx("nav");
         else window.playAnimeSfx("click");
       }
+      if (document.documentElement.dataset.themeCraft === "1") return;
       if (!_fxFlag("fx_click_sparkle", true)) return;
       if (ev.clientX <= 0 && ev.clientY <= 0) return;
 
@@ -696,7 +765,7 @@
 
     const applyTilt = () => {
       tiltRaf = 0;
-      if (!activeCard || document.hidden || !_fxFlag("fx_card_holo", true)) return;
+      if (!activeCard || document.hidden || document.documentElement.dataset.themeCraft === "1" || !_fxFlag("fx_card_holo", true)) return;
       const r = activeRect || activeCard.getBoundingClientRect();
       activeRect = r;
       if (!r.width || !r.height) return;
@@ -711,7 +780,7 @@
 
     document.addEventListener("pointermove", (ev) => {
       if (document.hidden) return;
-      if (!_fxFlag("fx_card_holo", true)) {
+      if (document.documentElement.dataset.themeCraft === "1" || !_fxFlag("fx_card_holo", true)) {
         resetCard();
         return;
       }
@@ -2117,6 +2186,7 @@
     const s = settingsObj || _s();
     document.documentElement.classList.toggle("gc-fx-holo", s.fx_card_holo !== false);
     document.documentElement.classList.toggle("gc-fx-anim", s.fx_countup !== false);
+    if (typeof window.gcSyncKineticConfig === "function") window.gcSyncKineticConfig();
     _syncParticles(true);
     window.fillFxSettingsForm(s);
   };
@@ -2212,7 +2282,7 @@
       if (window.state && window.state.settings) window.state.settings.fx_sound_pack = val;
       window.playAnimeSfx("ach", true, val);
       await _patchSettings({ fx_sound_pack: val });
-      const labels = { switch: "Switch 清脆咔哒", anime: "日系治愈星铃", retro: "复古 8-bit 像素" };
+      const labels = { switch: "Switch 清脆咔哒", console: "PS5 主机拟物音", anime: "日系治愈星铃", retro: "复古 8-bit 像素" };
       if (typeof window.toast === "function") window.toast(`音效风格已切换为：${labels[val] || val}`);
     });
 
@@ -2247,10 +2317,14 @@
       fxRuntime.sparklePalette = null;
       _syncParticles(true);
     });
-    mo.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-theme-mode"] });
+    mo.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-theme-mode", "data-theme-craft"] });
   }
 
-  // Expose live tracking pause sync hook called from renderStatus()
+  // Expose live tracking pause & theme switch sync hooks
+  window.gcSyncThemeParticles = () => {
+    fxRuntime.sparklePalette = null;
+    _syncParticles(true);
+  };
   window.gcOnTrackerStatusUpdate = () => {
     _syncParticles(false);
     if (typeof window.renderMascot === "function") window.renderMascot();

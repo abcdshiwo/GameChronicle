@@ -1391,7 +1391,7 @@
 .rs-stage .btn-ghost {
   color: var(--rs-text) !important;
   border-color: var(--rs-border) !important;
-  background: transparent;
+  background: transparent !important;
 }
 
 .rs-stage .btn-ghost:hover {

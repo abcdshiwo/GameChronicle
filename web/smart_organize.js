@@ -13,6 +13,8 @@
   let organizeSubmitting = false;
   let ringTimer = null;
 
+  let lastStats = null;
+
   function ensureModal() {
     let m = document.getElementById("smartOrganizeModal");
     if (m) return m;
@@ -26,50 +28,86 @@
           <button class="icon-btn" type="button" data-so-close>✕</button>
         </div>
         <div class="modal-body so-body">
-          <div class="so-stats" id="soStats">统计中...</div>
+          <div class="so-summary-bar" id="soStats">统计中...</div>
           <div class="so-ai-warn" id="soEmptyWarn" style="display:none">
-            <b>游戏库还是空的</b>：请先在「游戏库 → 导入」扫描本机游戏或同步多平台库后再运行智能整理。
+            <b>游戏库还是空的</b>：请先在「游戏库 → 导入」扫描本机游戏或同步多平台库后再整理。
             <button type="button" class="btn btn-sm btn-accent" data-so-goto-import>去导入游戏</button>
           </div>
           <div class="so-ai-warn" id="soAiWarn" style="display:none">
-            <b>未配置 AI</b>：目前只能用平台标签分类，部分游戏会缺标签。配置后分类更准，还能补全评分。
+            <b>未配置 AI</b>：当前仅可运行免费的公开评分与本地启动路径匹配；配置 AI 后可自动补全分类、别名、简介与缺分短评。
             <button type="button" class="btn btn-sm btn-accent" data-so-goto-ai>去配置</button>
           </div>
-          <label class="so-opt">
-            <input type="checkbox" id="soPlatform" checked />
-            <div><b>平台数据</b><span>免费多路并发直连拉取 Steam / Metacritic / OpenCritic / Wikipedia（IGN·GameSpot·Fami通·Edge）/ Bangumi / Backloggd / Xbox 等公开口碑与玩家标签（0 Token）</span></div>
-          </label>
-          <label class="so-opt so-ai">
-            <input type="checkbox" id="soAiTags" checked />
-            <div><b>AI 精修分类 <em>推荐</em></b><span>全量多路并发：在平台标签基础上精修、合并同义、补齐缺失，每批 30 款</span></div>
-          </label>
-          <label class="so-opt so-ai">
-            <input type="checkbox" id="soAiRatings" checked />
-            <div><b>AI 补全评分与口碑短评</b><span>优先复用上方本地免费抓取结果，仅对缺失评分的冷门/复古作补分，并以 30 款/批极低成本生成中文口碑一句话点评，评定 UR~D 7 档</span></div>
-          </label>
-          <label class="so-opt so-ai">
-            <input type="checkbox" id="soAiAliases" checked />
-            <div><b>AI 跨语言搜索索引 <em>推荐</em></b><span>多路并发为全库游戏建立中/英/日译名与常见简称索引，搜中文秒找英文/日文游戏</span></div>
-          </label>
-          <label class="so-opt so-ai">
-            <input type="checkbox" id="soAiDescriptions" checked />
-            <div><b>AI 补全游戏简介 <em>推荐</em></b><span>多路并发拉取官方商店介绍并生成精炼无剧透的中文导读，展示在游戏详情页顶部</span></div>
-          </label>
-          <label class="so-opt">
-            <input type="checkbox" id="soAutoLaunch" checked />
-            <div><b>自动配置启动路径（启发式 + AI）</b><span>匹配本机 PC 平台库、天马启动器、独立模拟器快捷方式与目录，自动跳过非 PC 主机平台</span></div>
-          </label>
-          <label class="so-opt so-ai">
-            <input type="checkbox" id="soAiMerge" />
-            <div><b>AI 多平台合并</b><span>多路并发识别同一游戏的多平台版本，分析完由你确认后才合并</span></div>
-          </label>
-          <label class="so-opt so-ai" style="background:rgba(16,185,129,0.06);border-color:rgba(16,185,129,0.24)">
-            <input type="checkbox" id="soBatchWebSearch" />
-            <div><b>批量补分时开启联网搜索 <em style="background:rgba(16,185,129,0.18);color:#34d399">关闭可省 70%~90%</em></b><span>默认关闭（省钱模式）：使用极简思考 + 12 款/批，不产生高价联网搜索费；仅需实时联网核查最新冷门作时再勾选</span></div>
-          </label>
+
+          <div class="so-card" id="soCardRatings">
+            <label class="so-card-head">
+              <input type="checkbox" id="soPlatform" checked />
+              <div class="so-card-main">
+                <div class="so-card-title-row">
+                  <b>⭐ 评分与口碑点评</b>
+                  <span class="so-badge so-badge-muted" id="soBadgeRatings">统计中...</span>
+                </div>
+                <span class="so-card-desc">先免费抓 Steam / MC / OpenCritic / Bangumi 等公开分，再按需用 AI 补缺分与短评</span>
+              </div>
+            </label>
+            <div class="so-subrow">
+              <label class="so-subchk" id="soLblAiRatings">
+                <input type="checkbox" id="soAiRatings" checked />
+                <span>用 AI 补缺分与短评</span>
+              </label>
+              <label class="so-subchk" id="soLblBatchWeb">
+                <input type="checkbox" id="soBatchWebSearch" />
+                <span>联网深挖</span>
+                <span class="so-sub-tip">关可省 70%+</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="so-card" id="soCardMeta">
+            <label class="so-card-head">
+              <input type="checkbox" id="soGroupMeta" checked />
+              <div class="so-card-main">
+                <div class="so-card-title-row">
+                  <b>🏷 补全游戏资料 <i class="so-hint-tag">新入库补一次即可</i></b>
+                  <span class="so-badge so-badge-muted" id="soBadgeMeta">统计中...</span>
+                </div>
+                <span class="so-card-desc">一次性补齐分类标签、跨语言搜索别名与中文简介，已齐全的平时不用再勾</span>
+              </div>
+            </label>
+            <div class="so-pills">
+              <label class="so-pill" id="soLblTags">
+                <input type="checkbox" id="soAiTags" checked />
+                <span>分类标签</span>
+                <span class="so-pill-cnt" id="soCntTags">-</span>
+              </label>
+              <label class="so-pill" id="soLblAliases">
+                <input type="checkbox" id="soAiAliases" checked />
+                <span>搜索别名</span>
+                <span class="so-pill-cnt" id="soCntAliases">-</span>
+              </label>
+              <label class="so-pill" id="soLblDesc">
+                <input type="checkbox" id="soAiDescriptions" checked />
+                <span>中文简介</span>
+                <span class="so-pill-cnt" id="soCntDesc">-</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="so-card" id="soCardLaunch">
+            <label class="so-card-head">
+              <input type="checkbox" id="soAutoLaunch" />
+              <div class="so-card-main">
+                <div class="so-card-title-row">
+                  <b>🚀 匹配本地启动路径 <i class="so-hint-tag">新装游戏时再勾</i></b>
+                  <span class="so-badge so-badge-muted" id="soBadgeLaunch">统计中...</span>
+                </div>
+                <span class="so-card-desc">自动关联本机 PC 库、天马启动器与模拟器快捷方式，自动跳过主机游戏</span>
+              </div>
+            </label>
+          </div>
+
           <div class="so-scope">
             <span class="muted">范围</span>
-            <label><input type="radio" name="soScope" value="pending" checked /> 仅未整理的</label>
+            <label><input type="radio" name="soScope" value="pending" checked /> 仅补缺项</label>
             <label><input type="radio" name="soScope" value="all" /> 全部重跑</label>
             <span class="spacer"></span>
             <label class="so-workers-lbl"><span class="muted">并发</span>
@@ -80,10 +118,10 @@
               </select>
             </label>
           </div>
-          <div class="field-hint">手动编辑过的标签和手动录入的评分不会被覆盖。全库首次整理较久，可在右下角随时撤销。</div>
+          <div class="field-hint">手动编辑过的标签与评分不会被覆盖，运行中可在右下角随时撤销。</div>
         </div>
         <div class="modal-head modal-foot">
-          <button type="button" class="btn btn-sm btn-ghost" id="soOpenMerge">查看合并建议</button>
+          <button type="button" class="btn btn-sm btn-ghost" id="soOpenMerge">🔀 多平台合并建议</button>
           <div class="spacer"></div>
           <button type="button" class="btn btn-sm btn-ghost" data-so-close>取消</button>
           <button type="button" class="btn btn-sm btn-accent" id="soStart">开始整理</button>
@@ -107,6 +145,62 @@
         if (typeof openSteamModal === "function") openSteamModal();
       }
     });
+
+    // Parent <-> child checkbox syncing for Ratings card and Meta card
+    const syncRatingSubs = () => {
+      const hasAi = Boolean(lastStats && lastStats.has_ai);
+      const platOn = Boolean(m.querySelector("#soPlatform")?.checked);
+      const aiR = m.querySelector("#soAiRatings");
+      const webR = m.querySelector("#soBatchWebSearch");
+      if (aiR) {
+        aiR.disabled = !hasAi || !platOn;
+        if (!hasAi) aiR.checked = false;
+        aiR.closest(".so-subchk")?.classList.toggle("so-disabled", aiR.disabled);
+      }
+      if (webR) {
+        webR.disabled = !hasAi || !platOn || !Boolean(aiR && aiR.checked);
+        if (webR.disabled) webR.checked = false;
+        webR.closest(".so-subchk")?.classList.toggle("so-disabled", webR.disabled);
+      }
+    };
+    const syncMetaParent = () => {
+      const grp = m.querySelector("#soGroupMeta");
+      const kids = ["#soAiTags", "#soAiAliases", "#soAiDescriptions"].map((sel) => m.querySelector(sel)).filter(Boolean);
+      const checkedCnt = kids.filter((k) => k.checked && !k.disabled).length;
+      if (grp) {
+        grp.checked = checkedCnt > 0;
+        grp.indeterminate = checkedCnt > 0 && checkedCnt < kids.length;
+      }
+    };
+    m.querySelector("#soPlatform")?.addEventListener("change", syncRatingSubs);
+    m.querySelector("#soAiRatings")?.addEventListener("change", syncRatingSubs);
+    m.querySelector("#soGroupMeta")?.addEventListener("change", (ev) => {
+      const on = Boolean(ev.target.checked);
+      const scope = (m.querySelector('input[name="soScope"]:checked') || {}).value || "pending";
+      const miss = (lastStats && lastStats.missing) || {};
+      const pairs = [
+        ["#soAiTags", Number(miss.tags || 0)],
+        ["#soAiAliases", Number(miss.aliases || 0)],
+        ["#soAiDescriptions", Number(miss.descriptions || 0)],
+      ];
+      const anyMissing = pairs.some(([, c]) => c > 0);
+      pairs.forEach(([sel, cnt]) => {
+        const el = m.querySelector(sel);
+        if (!el || el.disabled) return;
+        el.checked = on ? (scope === "pending" && anyMissing ? cnt > 0 : true) : false;
+      });
+      syncMetaParent();
+    });
+    ["#soAiTags", "#soAiAliases", "#soAiDescriptions"].forEach((sel) => {
+      m.querySelector(sel)?.addEventListener("change", syncMetaParent);
+    });
+    m.querySelectorAll('input[name="soScope"]').forEach((r) => {
+      r.addEventListener("change", () => applySmartDefaults());
+    });
+
+    m._syncRatingSubs = syncRatingSubs;
+    m._syncMetaParent = syncMetaParent;
+
     m.querySelector("#soStart").addEventListener("click", start);
     m.querySelector("#soOpenMerge").addEventListener("click", () => {
       closeModal("smartOrganizeModal");
@@ -114,6 +208,46 @@
       if (typeof openAiMergeModal === "function") openAiMergeModal();
     });
     return m;
+  }
+
+  function applySmartDefaults() {
+    const m = document.getElementById("smartOrganizeModal");
+    if (!m || !lastStats) return;
+    const hasAi = Boolean(lastStats.has_ai);
+    const miss = lastStats.missing || {};
+    const scope = (m.querySelector('input[name="soScope"]:checked') || {}).value || "pending";
+    const isPending = scope === "pending";
+
+    const platEl = m.querySelector("#soPlatform");
+    const aiREl = m.querySelector("#soAiRatings");
+    const webEl = m.querySelector("#soBatchWebSearch");
+    const needRatings = Number(miss.ratings_unrated || 0) > 0 || Number(miss.ratings_enrich || 0) > 0 || Number(miss.ratings_stale || 0) > 0;
+    if (platEl) platEl.checked = isPending ? needRatings : true;
+    if (aiREl) aiREl.checked = hasAi && (isPending ? (Number(miss.ratings_enrich || 0) > 0 || Number(miss.ratings_unrated || 0) > 0) : true);
+    if (webEl) webEl.checked = hasAi && Boolean(lastStats.batch_web_search);
+
+    const metaPairs = [
+      ["#soAiTags", Number(miss.tags || 0)],
+      ["#soAiAliases", Number(miss.aliases || 0)],
+      ["#soAiDescriptions", Number(miss.descriptions || 0)],
+    ];
+    metaPairs.forEach(([sel, cnt]) => {
+      const el = m.querySelector(sel);
+      if (!el) return;
+      el.disabled = !hasAi;
+      el.checked = hasAi && (isPending ? cnt > 0 : true);
+      el.closest(".so-pill")?.classList.toggle("so-disabled", !hasAi);
+    });
+    const grpMeta = m.querySelector("#soGroupMeta");
+    if (grpMeta) grpMeta.disabled = !hasAi;
+    m.querySelector("#soCardMeta")?.classList.toggle("so-disabled", !hasAi);
+
+    // Launch path only needs running when user installs new local games/emulators -> unchecked by default!
+    const launchEl = m.querySelector("#soAutoLaunch");
+    if (launchEl) launchEl.checked = false;
+
+    if (typeof m._syncRatingSubs === "function") m._syncRatingSubs();
+    if (typeof m._syncMetaParent === "function") m._syncMetaParent();
   }
 
   function gotoAiSettings(highlight = false) {
@@ -129,20 +263,80 @@
     }, 220);
   }
 
+  function _setBadge(id, text, tone) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.textContent = text;
+    el.className = `so-badge so-badge-${tone}`;
+  }
+
+  function _setPillCnt(id, cnt) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    if (cnt > 0) {
+      el.textContent = `缺 ${cnt}`;
+      el.className = "so-pill-cnt";
+    } else {
+      el.textContent = "已齐";
+      el.className = "so-pill-cnt ok";
+    }
+  }
+
   async function refreshStats() {
     const box = document.getElementById("soStats");
     if (!box) return;
     try {
       const s = await api("/api/smart-organize/stats");
-      const t = s.tags || {};
-      box.innerHTML = `
-        <div><b>${Number(s.total || 0)}</b><span>游戏</span></div>
-        <div><b>${Number(t.ai || 0)}${Number(t.manual || 0) ? `+${Number(t.manual)}` : ""}</b><span>AI${Number(t.manual || 0) ? "/手动" : ""}分类</span></div>
-        <div><b>${Number(t.auto || 0)}</b><span>平台标签</span></div>
-        <div><b>${Number(s.rated || 0)}</b><span>已评分</span></div>
-        <div><b>${Number(s.aliased || 0)}</b><span>搜索索引</span></div>
-        <div><b>${Number(s.described || 0)}</b><span>游戏简介</span></div>`;
+      lastStats = s;
       const totalGames = Number(s.total || 0);
+      const rated = Number(s.rated || 0);
+      const miss = s.missing || {};
+      const mUnrated = Number(miss.ratings_unrated ?? Math.max(0, totalGames - rated));
+      const mEnrich = Number(miss.ratings_enrich ?? mUnrated);
+      const mStale = Number(miss.ratings_stale ?? 0);
+      const mTags = Number(miss.tags ?? 0);
+      const mAliases = Number(miss.aliases ?? Math.max(0, totalGames - Number(s.aliased || 0)));
+      const mDesc = Number(miss.descriptions ?? Math.max(0, totalGames - Number(s.described || 0)));
+      const mLaunch = Number(miss.launch ?? 0);
+      const pctRated = totalGames > 0 ? Math.round((rated / totalGames) * 1000) / 10 : 0;
+
+      box.innerHTML = `
+        <div class="so-summary-nums">
+          <span>共 <b>${totalGames}</b> 款游戏</span>
+          <span>·</span>
+          <span>已评分 <b>${rated}</b>（${pctRated}%）</span>
+          <span>·</span>
+          <span>资料缺口 <b>${mTags + mAliases + mDesc}</b> 项</span>
+        </div>
+        <span class="so-badge ${s.has_ai ? "so-badge-ok" : "so-badge-warn"}">${s.has_ai ? "✓ AI 已就绪" : "未配 AI"}</span>`;
+
+      // Per-option missing badges
+      if (mUnrated === 0 && mEnrich === 0 && mStale === 0) {
+        _setBadge("soBadgeRatings", "✓ 已齐全", "ok");
+      } else if (mUnrated === 0 && mEnrich === 0 && mStale > 0) {
+        _setBadge("soBadgeRatings", `可刷新 ${mStale} 款`, "muted");
+      } else if (mUnrated > 0 && mEnrich > mUnrated) {
+        _setBadge("soBadgeRatings", `无分 ${mUnrated} · 待补 ${mEnrich}`, "warn");
+      } else {
+        _setBadge("soBadgeRatings", `待补 ${Math.max(mUnrated, mEnrich)} 款`, "warn");
+      }
+
+      const metaSum = mTags + mAliases + mDesc;
+      if (metaSum === 0) {
+        _setBadge("soBadgeMeta", "✓ 已齐全", "ok");
+      } else {
+        _setBadge("soBadgeMeta", `共缺 ${metaSum} 项`, "warn");
+      }
+      _setPillCnt("soCntTags", mTags);
+      _setPillCnt("soCntAliases", mAliases);
+      _setPillCnt("soCntDesc", mDesc);
+
+      if (mLaunch === 0) {
+        _setBadge("soBadgeLaunch", "✓ 已就绪", "ok");
+      } else {
+        _setBadge("soBadgeLaunch", `未配 ${mLaunch} 款`, "muted");
+      }
+
       lastTotalGames = totalGames;
       const emptyWarn = document.getElementById("soEmptyWarn");
       if (emptyWarn) emptyWarn.style.display = totalGames === 0 ? "" : "none";
@@ -151,17 +345,8 @@
       const hasAi = Boolean(s.has_ai);
       const warn = document.getElementById("soAiWarn");
       if (warn) warn.style.display = hasAi ? "none" : "";
-      const defaultChecked = new Set(["soAiTags", "soAiRatings", "soAiAliases", "soAiDescriptions"]);
-      ["soAiTags", "soAiRatings", "soAiAliases", "soAiDescriptions", "soAiMerge", "soBatchWebSearch"].forEach((id) => {
-        const el = document.getElementById(id);
-        if (!el) return;
-        el.disabled = !hasAi;
-        if (!hasAi) el.checked = false;
-        else if (id === "soBatchWebSearch") el.checked = Boolean(s.batch_web_search);
-        else if (hadAiPrev === false && defaultChecked.has(id)) el.checked = true;
-        const wrap = el.closest(".so-opt");
-        if (wrap) wrap.classList.toggle("so-disabled", !hasAi);
-      });
+
+      applySmartDefaults();
       hadAiPrev = hasAi;
     } catch (e) {
       box.textContent = "统计失败：" + (e.message || e);
@@ -181,46 +366,36 @@
       return;
     }
     const platform = Boolean(document.getElementById("soPlatform")?.checked);
-    const aiTags = Boolean(document.getElementById("soAiTags")?.checked);
-    const aiRatings = Boolean(document.getElementById("soAiRatings")?.checked);
-    const aiAliases = Boolean(document.getElementById("soAiAliases")?.checked);
-    const aiDescriptions = Boolean(document.getElementById("soAiDescriptions")?.checked);
+    const aiRatings = Boolean(platform && document.getElementById("soAiRatings")?.checked && !document.getElementById("soAiRatings")?.disabled);
+    const aiTags = Boolean(document.getElementById("soAiTags")?.checked && !document.getElementById("soAiTags")?.disabled);
+    const aiAliases = Boolean(document.getElementById("soAiAliases")?.checked && !document.getElementById("soAiAliases")?.disabled);
+    const aiDescriptions = Boolean(document.getElementById("soAiDescriptions")?.checked && !document.getElementById("soAiDescriptions")?.disabled);
     const autoLaunch = Boolean(document.getElementById("soAutoLaunch")?.checked);
-    const aiMerge = Boolean(document.getElementById("soAiMerge")?.checked);
-    const batchWebSearch = Boolean(document.getElementById("soBatchWebSearch")?.checked);
+    const batchWebSearch = Boolean(aiRatings && document.getElementById("soBatchWebSearch")?.checked);
     const scope = (document.querySelector('input[name="soScope"]:checked') || {}).value || "pending";
     const workers = Number(document.getElementById("soWorkers")?.value || 8);
-    if (!platform && !aiTags && !aiRatings && !aiAliases && !aiDescriptions && !autoLaunch && !aiMerge) { toast("请至少勾选一项", true); return; }
+    if (!platform && !aiTags && !aiRatings && !aiAliases && !aiDescriptions && !autoLaunch) { toast("请至少勾选一项", true); return; }
     organizeSubmitting = true;
     closeModal("smartOrganizeModal");
     resumeOnboardingIfPaused(true);
     try {
-      const hasMainOrganize = platform || aiTags || aiRatings || aiAliases || aiDescriptions || autoLaunch;
-      if (hasMainOrganize) {
-        const res = await api("/api/smart-organize", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            platform_data: platform,
-            ai_tags: aiTags,
-            ai_ratings: aiRatings,
-            ai_aliases: aiAliases,
-            ai_descriptions: aiDescriptions,
-            auto_launch: autoLaunch,
-            scope,
-            workers,
-            batch_web_search: batchWebSearch,
-          }),
-        });
-        if (res && res.task && attachSubmittedTask(res.task, true)) {
-          toast(
-            aiMerge
-              ? `智能整理（${workers}路并发）已在后台开始；为避免并发写入冲突，请在整理完成后点「查看合并建议」运行 AI 多平台合并`
-              : `智能整理（${workers}路并发）已在后台开始`
-          );
-        }
-      } else if (aiMerge && typeof runAiMergeAnalysis === "function") {
-        await runAiMergeAnalysis();
+      const res = await api("/api/smart-organize", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          platform_data: platform,
+          ai_tags: aiTags,
+          ai_ratings: aiRatings,
+          ai_aliases: aiAliases,
+          ai_descriptions: aiDescriptions,
+          auto_launch: autoLaunch,
+          scope,
+          workers,
+          batch_web_search: batchWebSearch,
+        }),
+      });
+      if (res && res.task && attachSubmittedTask(res.task, true)) {
+        toast(`智能整理（${workers}路并发）已在后台开始`);
       }
     } catch (e) {
       toast("启动失败：" + (e.message || e), true);
@@ -292,7 +467,7 @@
             <div class="gco-chip"><b>⏱ 自动 / 手动双模式追踪</b>PC / 主机 / 模拟器全平台汇总，纯窗口免注入定时截屏 + 热键抓高光</div>
             <div class="gco-chip"><b>🧠 多模型 AI 历程与长评</b>支持 13 家主流大模型与在线拉取选型，自动写冒险日志、深度长评与 LOL 复盘</div>
             <div class="gco-chip"><b>🗂 智能整理 & 实体盒绘</b>多路并发补全 17 源 UR~D 七档口碑、AI 标签、简介、搜索别名与同世代盒绘</div>
-            <div class="gco-chip"><b>✨ 阶段回顾 & 博物绘卷主题</b>年度热力图、3×3 神作殿堂、RPG 公会卡、命运扭蛋与 4 套原创手绘博物主题</div>
+            <div class="gco-chip"><b>✨ 阶段回顾 & 多套主题</b>年度短片、3×3 神作殿堂、RPG 公会卡、5 套精选质感主题 + 10 套经典/手绘主题</div>
           </div>`,
       },
       {
@@ -350,10 +525,10 @@
           <div class="gco-sub">🖼 同菜单的 <b>「🖼 补全 / 刷新封面」</b> 支持为全库按当前世代批量补全或全量刷新高清实体盒绘，并自动保留你的手动封面。</div>`,
       },
       {
-        icon: "🎛", title: "自动 / 手动追踪切换 & 4 套博物绘卷主题",
+        icon: "🎛", title: "自动 / 手动追踪切换 & 主题外观",
         target: "#sbTrackModeSwitch",
         body: `左侧栏底部可一键切换 <b>「🤖 自动」</b> 与 <b>「🖐 手动」</b> 追踪模式：日常 PC 游戏全自动启停截屏；遇到窗口化模拟器、OBS 采集卡或多开启动器时切「手动」完全由你控停，绝不误录。
-          <div class="gco-sub">🎨 点击左侧栏 <b>「🎨 主题皮肤」</b>，可在 <b>4 套原创手绘博物主题</b>（京都夜樱 · 绘卷 / 冬窗星盘 · 水彩 / 森境图鉴 · 手账 / 蓝染金箔 · 浮世绘）与 6 套经典光影间一键换装，还支持叠加自定义壁纸！</div>`,
+          <div class="gco-sub">🎨 点击左侧栏 <b>「🎨 主题皮肤」</b> 可在 <b>5 套精选原生主题</b>（主机原生 / 深夜藏书阁 / 电玩纸本 / 工业掌机 / 记忆卡）和折叠收起的 <b>10 套经典与手绘主题</b>间自由切换；在详情页点击大封面还能 360° 把玩 <b>3D 实体包装盒</b>！</div>`,
       },
       {
         icon: "✦", title: "阶段回顾工作室 & LOL 战绩复盘",

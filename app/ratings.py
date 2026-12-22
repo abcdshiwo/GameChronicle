@@ -66,7 +66,7 @@ SOURCE_META: dict[str, dict[str, Any]] = {
 CRITIC_AGG_SOURCES = frozenset({"mc_critic", "opencritic", "igdb_critic"})
 CRITIC_MEDIA_SOURCES = frozenset({"ign", "gamespot", "famitsu", "edge"})
 CRITIC_SOURCES = CRITIC_AGG_SOURCES | CRITIC_MEDIA_SOURCES
-AUTHORITATIVE_ENRICH_SOURCES = ("opencritic", "ign", "gamespot", "famitsu", "edge")
+AUTHORITATIVE_ENRICH_SOURCES = ("mc_critic", "opencritic", "ign", "gamespot", "famitsu", "edge")
 COMM_USER_SOURCES = frozenset({"steam", "backloggd", "bangumi", "mc_user", "launchbox", "igdb_user"})
 STORE_USER_SOURCES = frozenset({"xbox_store", "ps_store", "nintendo"})
 SECONDARY_USER_SOURCES = frozenset({
@@ -518,6 +518,8 @@ _EDITION_SUFFIX_RE = re.compile(
         | switch\s*2\s+edition
         | nintendo\s+switch\s+edition
         | switch\s+edition
+        | steam\s+edition
+        | pc\s+edition
         | ps5\s+edition
         | xbox\s+series\s+x(?:\|s)?\s+edition
         | game\s+of\s+the\s+year\s+edition
@@ -542,6 +544,26 @@ _EDITION_SUFFIX_RE = re.compile(
 
 def _clean_title_chars(s: str) -> str:
     return re.sub(r"\s+", " ", (s or "").replace("\u3000", " ").replace("™", "").replace("®", "").replace("©", "")).strip()
+
+
+_LEADING_JUNK_PREFIX_RE = re.compile(r"^(?:duplicate\s+)+", re.I)
+_DECOR_JOINER_RE = re.compile(r"[†‡・·★☆♥♡♪♫✦✧※～~]+")
+_INVERTED_THE_RE = re.compile(r"^(.+?),\s*the$", re.I)
+
+
+def _clean_en_search_title(s: str) -> str:
+    """Normalize dirty English/ROM titles for public rating lookups (e.g. 'duplicate CROSS†CHANNEL: Steam Edition' -> 'CROSS CHANNEL')."""
+    cur = _clean_title_chars(s)
+    if not cur:
+        return ""
+    cur = _LEADING_JUNK_PREFIX_RE.sub("", cur).strip()
+    cur = _DECOR_JOINER_RE.sub(" ", cur)
+    cur = re.sub(r"\s+", " ", cur).strip(" -–—:|/")
+    cur = _strip_edition_suffix(cur)
+    m_the = _INVERTED_THE_RE.match(cur)
+    if m_the:
+        cur = f"The {m_the.group(1).strip()}"
+    return re.sub(r"\s+", " ", cur).strip()
 
 
 def _strip_edition_suffix(s: str) -> str:
@@ -946,7 +968,136 @@ def fetch_xbox(client: httpx.Client, en_name: str) -> dict[str, Any] | None:
         return None
 
 
-def fetch_bangumi(client: httpx.Client, names: list[str], min_votes: int = 3) -> dict[str, Any] | None:
+_BGM_CONSOLE_TAG_ALIASES: dict[str, tuple[str, ...]] = {
+    "PS1": ("ps", "ps1", "psx", "playstation"),
+    "PS2": ("ps2", "playstation 2"),
+    "PS3": ("ps3", "playstation 3"),
+    "PS4": ("ps4", "playstation 4"),
+    "PS5": ("ps5", "playstation 5"),
+    "PSP": ("psp",),
+    "PSV": ("psv", "psvita", "vita"),
+    "SS": ("ss", "saturn", "sega saturn"),
+    "DC": ("dc", "dreamcast"),
+    "FC": ("fc", "nes", "fds", "famicom"),
+    "SFC": ("sfc", "snes", "super famicom"),
+    "MD": ("md", "megadrive", "genesis"),
+    "GBA": ("gba", "game boy advance"),
+    "GB / GBC": ("gb", "gbc", "game boy"),
+    "NDS": ("nds", "ds"),
+    "3DS": ("3ds",),
+    "N64": ("n64",),
+    "NGC": ("ngc", "gc", "gamecube"),
+    "WII": ("wii",),
+    "WII U": ("wiiu", "wii u"),
+    "街机 ARCADE": ("arc", "arcade", "街机", "neogeo", "mvs", "cps1", "cps2", "naomi"),
+    "SWITCH / NS2": ("ns", "switch", "ns2", "switch 2", "nintendo switch"),
+    "SWITCH": ("ns", "switch", "nintendo switch"),
+    "NS2": ("ns2", "switch 2", "ns", "switch"),
+}
+_BGM_RETRO_MAX_YEAR: dict[str, int] = {
+    "FC": 1998, "SFC": 2002, "MD": 1999, "GB / GBC": 2004,
+    "GBA": 2010, "NDS": 2016, "3DS": 2022, "PS1": 2007,
+    "PS2": 2015, "PSP": 2017, "SS": 2002, "DC": 2009,
+    "NGC": 2009, "N64": 2004, "WII": 2018, "街机 ARCADE": 2018,
+}
+_BGM_ALL_HW_TAGS: frozenset[str] = frozenset({
+    "pc", "windows", "mac", "linux", "web", "ios", "android", "手游", "mobile",
+    "ps", "ps1", "psx", "ps2", "ps3", "ps4", "ps5", "psp", "psv", "psvita",
+    "ss", "saturn", "dc", "dreamcast", "fc", "nes", "fds", "sfc", "snes", "md", "megadrive", "genesis",
+    "gb", "gbc", "gba", "nds", "ds", "3ds", "n64", "ngc", "gc", "wii", "wiiu", "ns", "switch", "ns2",
+    "xbox", "xbox360", "x360", "xboxone", "xsx", "arc", "arcade", "街机", "pce", "msx", "3do", "pc-98", "pc98",
+}) | frozenset(a for vals in _BGM_CONSOLE_TAG_ALIASES.values() for a in vals)
+
+_BGM_NINTENDO_CLASSIC_FAMILY: frozenset[str] = frozenset({
+    "fc", "nes", "fds", "famicom", "sfc", "snes", "super famicom",
+    "gb", "gbc", "game boy", "gba", "game boy advance", "nds", "ds", "3ds",
+    "n64", "ngc", "gc", "gamecube", "wii", "pc", "windows",
+})
+_BGM_PS_CLASSIC_FAMILY: frozenset[str] = frozenset({
+    "ps", "ps1", "psx", "playstation", "ps2", "playstation 2", "ps3", "playstation 3",
+    "psp", "psv", "psvita", "vita", "pc", "windows",
+})
+_BGM_SEGA_CLASSIC_FAMILY: frozenset[str] = frozenset({
+    "md", "megadrive", "genesis", "ss", "saturn", "sega saturn", "dc", "dreamcast",
+    "arc", "arcade", "街机", "neogeo", "pc", "windows",
+})
+
+
+def _bgm_item_compatible(
+    it: dict[str, Any],
+    platform: str = "",
+    sub_platform: str = "",
+    release_year: Any = None,
+) -> bool:
+    """Reject obvious cross-platform / cross-era Bangumi collisions (e.g., PS1 game matching 2018 PC RPGMaker indie)."""
+    sub_u = str(sub_platform or "").strip().upper()
+    plat_u = str(platform or "").strip().upper()
+    is_retro = platform in ("模拟器", "掌机实机") or (sub_u in _BGM_RETRO_MAX_YEAR)
+
+    # Parse Bangumi subject year
+    bgm_yr: int | None = None
+    m_yr = re.match(r"(\d{4})", str(it.get("date") or "").strip())
+    if m_yr:
+        bgm_yr = int(m_yr.group(1))
+
+    # Extract explicit hardware tags from Bangumi meta_tags + top tags
+    raw_tags: list[str] = [str(x).strip().lower() for x in (it.get("meta_tags") or []) if str(x).strip()]
+    for t in (it.get("tags") or [])[:10]:
+        if isinstance(t, dict) and t.get("name"):
+            raw_tags.append(str(t["name"]).strip().lower())
+    hw_tags = {t for t in raw_tags if t in _BGM_ALL_HW_TAGS}
+
+    target_key = sub_u if sub_u in _BGM_CONSOLE_TAG_ALIASES else (plat_u if plat_u in _BGM_CONSOLE_TAG_ALIASES else "")
+    target_aliases = _BGM_CONSOLE_TAG_ALIASES.get(target_key, ())
+    has_target_hw = bool(target_aliases and (hw_tags & set(target_aliases)))
+
+    # 1. Retro console max-era guard: a PS1/SS/FC/SFC/DC/MD/GBA game cannot match a brand-new modern indie years after hardware died
+    if is_retro and sub_u in _BGM_RETRO_MAX_YEAR and bgm_yr is not None:
+        if bgm_yr > _BGM_RETRO_MAX_YEAR[sub_u] and not has_target_hw:
+            return False
+
+    # 2. Explicit hardware conflict guard: if Bangumi explicitly lists hardware platforms and NONE overlap with retro console
+    if is_retro and target_aliases and hw_tags and not has_target_hw:
+        # Allow classic cross-platform port families when Bangumi year fits within the console's retro era
+        gy_check = _parse_release_year(release_year)
+        year_ok = (
+            bgm_yr is not None
+            and bgm_yr <= _BGM_RETRO_MAX_YEAR.get(sub_u, 2025)
+            and (gy_check is None or (bgm_yr - gy_check) < 8)
+        )
+        arcade_compat = bool(
+            sub_u in ("SS", "DC", "PS1", "PS2", "FC", "SFC", "MD", "NGC", "街机 ARCADE")
+            and (hw_tags & {"arc", "arcade", "街机", "neogeo", "ss", "dc", "ps", "ps1", "ps2", "fc", "sfc", "md", "nes", "snes"})
+        )
+        family_compat = bool(
+            year_ok and (
+                (sub_u in ("FC", "SFC", "GB / GBC", "GBA", "NDS", "3DS", "N64", "NGC", "WII") and (hw_tags & _BGM_NINTENDO_CLASSIC_FAMILY))
+                or (sub_u in ("PS1", "PS2", "PS3", "PSP", "PSV") and (hw_tags & _BGM_PS_CLASSIC_FAMILY))
+                or (sub_u in ("MD", "SS", "DC") and (hw_tags & _BGM_SEGA_CLASSIC_FAMILY))
+            )
+        )
+        if not arcade_compat and not family_compat:
+            return False
+
+    # 3. Release year consistency when both sides know year and hardware isn't explicitly matched
+    gy = _parse_release_year(release_year)
+    if gy is not None and bgm_yr is not None and not has_target_hw:
+        # Retro target matching much newer unrelated game, or modern PS4/PS5/Switch original matching ancient unrelated PC-98/1980s title
+        if is_retro and (bgm_yr - gy) >= 8:
+            return False
+        if not is_retro and abs(bgm_yr - gy) >= 15 and (hw_tags & {"pc-98", "pc98", "msx", "fc", "nes"}):
+            return False
+    return True
+
+
+def fetch_bangumi(
+    client: httpx.Client,
+    names: list[str],
+    min_votes: int = 3,
+    platform: str = "",
+    sub_platform: str = "",
+    release_year: Any = None,
+) -> dict[str, Any] | None:
     expanded: list[str] = []
     for raw_n in names:
         clean = _clean_title_chars(str(raw_n or ""))
@@ -958,6 +1109,7 @@ def fetch_bangumi(client: httpx.Client, names: list[str], min_votes: int = 3) ->
         if stripped and stripped != clean and len(stripped) >= 2 and stripped not in expanded:
             expanded.append(stripped)
     dedup_kw = expanded[:6]
+    fallback_bgm: dict[str, Any] | None = None
     for kw in dedup_kw:
         try:
             r = client.post("https://api.bgm.tv/v0/search/subjects?limit=6", json={"keyword": kw, "filter": {"type": [4]}},
@@ -966,20 +1118,32 @@ def fetch_bangumi(client: httpx.Client, names: list[str], min_votes: int = 3) ->
                 continue
             for it in (r.json() or {}).get("data") or []:
                 rt = it.get("rating") or {}
-                if not rt.get("score") or int(rt.get("total") or 0) < min_votes:
+                if min_votes > 0 and (not rt.get("score") or int(rt.get("total") or 0) < min_votes):
                     continue
-                if any(_names_match(n, str(it.get(k) or "")) for n in dedup_kw if n for k in ("name", "name_cn")):
-                    sc, tot = float(rt["score"]), int(rt["total"])
-                    orig = str(it.get("name") or "").strip()
-                    bgm_en = orig if (orig and re.search(r"[A-Za-z]", orig) and not re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", orig)) else ""
-                    return {"source": "bangumi", "score100": round(sc * 10, 1), "count": tot, "method": "api",
-                            "raw": f"{sc:.1f}", "label": f"{tot:,} 人评分", "url": f"https://bgm.tv/subject/{it.get('id')}",
-                            "_tags": it.get("tags") if isinstance(it.get("tags"), list) else [], "_en_name": bgm_en,
-                            "_summary": str(it.get("summary") or "").strip(),
-                            "_aliases": [x for x in (orig, str(it.get("name_cn") or "").strip()) if x]}
+                if min_votes == 0 and not (it.get("summary") or rt.get("score")):
+                    continue
+                if not any(_names_match(n, str(it.get(k) or "")) for n in dedup_kw if n for k in ("name", "name_cn")):
+                    continue
+                if not _bgm_item_compatible(it, platform=platform, sub_platform=sub_platform, release_year=release_year):
+                    continue
+                sc, tot = float(rt.get("score") or 0.0), int(rt.get("total") or 0)
+                orig = str(it.get("name") or "").strip()
+                summary_txt = str(it.get("summary") or "").strip()
+                bgm_en = orig if (orig and re.search(r"[A-Za-z]", orig) and not re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", orig)) else ""
+                rec = {"source": "bangumi", "score100": round(sc * 10, 1) if sc > 0 else None, "count": tot, "method": "api",
+                       "raw": f"{sc:.1f}" if sc > 0 else "", "label": f"{tot:,} 人评分" if tot else "",
+                       "url": f"https://bgm.tv/subject/{it.get('id')}",
+                       "_tags": it.get("tags") if isinstance(it.get("tags"), list) else [], "_en_name": bgm_en,
+                       "_summary": summary_txt,
+                       "_aliases": [x for x in (orig, str(it.get("name_cn") or "").strip()) if x]}
+                if min_votes == 0 and len(summary_txt) < 28:
+                    if fallback_bgm is None:
+                        fallback_bgm = rec
+                    continue
+                return rec
         except Exception:
             continue
-    return None
+    return fallback_bgm
 
 
 def fetch_backloggd(
@@ -1099,25 +1263,65 @@ def fetch_backloggd(
 
 _LB_PLAT_HINTS: dict[str, tuple[str, ...]] = {
     "SS": ("saturn",), "DC": ("dreamcast",), "PS1": ("playstation",), "PS2": ("playstation 2",),
-    "PS3": ("playstation 3",), "PSP": ("psp",), "PSV": ("playstation vita", "vita"),
+    "PS3": ("playstation 3",), "PS4": ("playstation 4",), "PS5": ("playstation 5",),
+    "PSP": ("psp",), "PSV": ("playstation vita", "vita"),
     "N64": ("nintendo 64",), "NGC": ("gamecube",),
     "WII": ("wii",), "WII U": ("wii u",), "SFC": ("super nintendo", "snes"), "FC": ("nintendo entertainment", "nes"),
     "MD": ("genesis", "mega drive"), "GBA": ("game boy advance",), "GB / GBC": ("game boy",),
     "NDS": ("nintendo ds",), "3DS": ("3ds",), "街机 ARCADE": ("arcade",),
     "XBOX / 360": ("xbox 360", "xbox"), "XBOX 360": ("xbox 360",),
+    "SWITCH / NS2": ("nintendo switch",), "SWITCH": ("nintendo switch",), "NS2": ("nintendo switch",),
+    "PLAYSTATION": ("playstation 5", "playstation 4", "playstation 3", "playstation vita"),
 }
+_LB_SUB_EDITION_RE = re.compile(
+    r"\b(?:ultimate|definitive|complete|goty|game\s+of\s+the\s+year|deluxe|special|collector'?s|gold|standard|limited|remastered|remake|anniversary|director'?s\s+cut)\b",
+    re.IGNORECASE,
+)
+
+
+def _lb_plat_matches(pl_low: str, plat_hints: tuple[str, ...], sub_u: str, plat_u: str) -> bool:
+    """Word-boundary & exclusion-aware LaunchBox platform matcher (prevents 'nes' in 'genesis', PS1 matching PS2-PS5, etc.)."""
+    if not pl_low or not plat_hints:
+        return False
+    if sub_u == "PS1" and any(x in pl_low for x in ("playstation 2", "playstation 3", "playstation 4", "playstation 5", "vita", "psp", "portable")):
+        return False
+    if sub_u == "WII" and "wii u" in pl_low:
+        return False
+    if sub_u in ("GB / GBC", "GB", "GBC") and "advance" in pl_low:
+        return False
+    if sub_u == "FC" and ("super" in pl_low or "genesis" in pl_low):
+        return False
+    if sub_u in ("XBOX", "XBOX 360", "360") and ("xbox one" in pl_low or "series" in pl_low):
+        return False
+    if plat_u == "PLAYSTATION" and sub_u not in ("PS1", "PS2", "PS3", "PSP", "PSV"):
+        return any(re.search(rf"(?<![a-z0-9]){re.escape(h)}(?![a-z0-9])", pl_low) for h in ("playstation 4", "playstation 5", "ps4", "ps5"))
+    return any(re.search(rf"(?<![a-z0-9]){re.escape(h)}(?![a-z0-9])", pl_low) for h in plat_hints)
+_LB_RETRO_SUBS: frozenset[str] = frozenset({
+    "SS", "DC", "PS1", "PS2", "PS3", "PSP", "PSV", "N64", "NGC", "WII", "WII U",
+    "SFC", "FC", "MD", "GBA", "GB / GBC", "NDS", "3DS", "街机 ARCADE", "XBOX / 360", "XBOX 360",
+})
+_LB_VINTAGE_COMPUTER_PLATS: tuple[str, ...] = (
+    "apple ii", "ms-dos", "commodore", "atari 2600", "atari 800", "atari st",
+    "zx spectrum", "amiga", "amstrad", "bbc micro", "trs-80", "pc-98", "pc-88", "sharp x68000", "fm towns",
+)
 
 
 def _is_retro_platform(platform: str, sub_platform: str = "") -> bool:
     """True only for genuine retro emulators / handhelds / legacy hardware (NOT modern PS5/PS4/XSX/NS2 sub-platforms)."""
-    return platform in ("模拟器", "掌机实机") or (sub_platform.strip().upper() in _LB_PLAT_HINTS)
+    return platform in ("模拟器", "掌机实机") or (sub_platform.strip().upper() in _LB_RETRO_SUBS)
 
 
 _LB_SEM = threading.Semaphore(2)
 
 
-def fetch_launchbox(client: httpx.Client, en_name: str, sub_platform: str = "") -> dict[str, Any] | None:
-    """LaunchBox GamesDB — authoritative retro console/arcade database with community ratings & box-back overviews."""
+def fetch_launchbox(
+    client: httpx.Client,
+    en_name: str,
+    sub_platform: str = "",
+    platform: str = "",
+    release_year: Any = None,
+) -> dict[str, Any] | None:
+    """LaunchBox GamesDB — authoritative retro/console database with strict title & platform/era validation."""
     q = (en_name or "").strip()
     if not q or not re.search(r"[A-Za-z]", q):
         return None
@@ -1126,14 +1330,22 @@ def fetch_launchbox(client: httpx.Client, en_name: str, sub_platform: str = "") 
     # Strip parenthetical region tags or long subtitle prefixes for cleaner search
     clean_q = re.sub(r"\([^)]*\)|\[[^\]]*\]", "", q).strip()
     if " - " in clean_q and len(clean_q) > 26:
-        # e.g. "Senkutsu Katsuryu Taisen - Chaos Seed" -> try both full & subtitle
-        queries = [clean_q, clean_q.split(" - ", 1)[1].strip()]
+        # e.g. "Senkutsu Katsuryu Taisen - Chaos Seed" -> try full title first, then clean subtitle only if not an edition tag
+        sub_part = clean_q.split(" - ", 1)[1].strip()
+        if not _LB_SUB_EDITION_RE.search(sub_part) and _canon(sub_part) not in _TOLERATED_CANON_SUFFIXES and len(sub_part) >= 8:
+            queries = [clean_q, sub_part]
+        else:
+            queries = [clean_q]
     else:
         queries = [clean_q]
 
     import urllib.parse as _up
-    sub_u = (sub_platform or "").upper()
-    plat_hints = _LB_PLAT_HINTS.get(sub_u, ())
+    sub_u = (sub_platform or "").strip().upper()
+    plat_u = (platform or "").strip().upper()
+    plat_hints = _LB_PLAT_HINTS.get(sub_u) or _LB_PLAT_HINTS.get(plat_u) or ()
+    is_console_target = bool(sub_u in _LB_RETRO_SUBS or plat_u in ("PLAYSTATION", "SWITCH / NS2", "XBOX / XGP", "XBOX 主机") or sub_u in ("PS4", "PS5", "SWITCH", "NS2"))
+    is_modern_console = bool(sub_u in ("PS4", "PS5", "SWITCH", "NS2", "XBOX ONE", "XSX") or (plat_u in ("PLAYSTATION", "SWITCH / NS2") and sub_u not in _LB_RETRO_SUBS))
+    gy = _parse_release_year(release_year, en_name)
 
     for cand_q in queries:
         if len(cand_q) < 2 or _host_blocked("gamesdb.launchbox-app.com"):
@@ -1150,9 +1362,9 @@ def fetch_launchbox(client: httpx.Client, en_name: str, sub_platform: str = "") 
             links = list(dict.fromkeys(re.findall(r'href="(/games/details/\d+-[^"]+)"', r.text)))
             if not links:
                 continue
-            # Inspect top 3 candidate detail pages to match title & platform
+            # Inspect up to top 6 candidate detail pages to find an exact title & platform match
             best_hit: dict[str, Any] | None = None
-            for lk in links[:3]:
+            for lk in links[:6]:
                 if _host_blocked("gamesdb.launchbox-app.com"):
                     break
                 url = "https://gamesdb.launchbox-app.com" + lk
@@ -1178,19 +1390,39 @@ def fetch_launchbox(client: httpx.Client, en_name: str, sub_platform: str = "") 
                 gname = str(_rv("name") or "").strip()
                 if not gname:
                     continue
-                if not (_names_match(cand_q, gname) or _names_match(clean_q, gname) or _canon(cand_q) in _canon(gname) or _canon(gname) in _canon(clean_q)):
+                # Strict title match only (never loose substring `in`, which let 'Radirgy' match 'Radirgy Noa' or 'Origins' match 'Red Alert 3'!)
+                if not (_names_match(cand_q, gname) or _names_match(clean_q, gname) or _names_match(_strip_edition_suffix(clean_q), _strip_edition_suffix(gname))):
                     continue
                 plat_obj = _rv("platform")
                 plat_name = ""
                 if isinstance(plat_obj, dict):
                     pn_idx = plat_obj.get("name")
                     plat_name = str(arr[pn_idx] if isinstance(pn_idx, int) and pn_idx < len(arr) else (pn_idx or "")).strip()
+                pl_low = plat_name.lower()
+
+                # Strict platform & era guards: reject Apple II / MS-DOS vintage collisions and cross-gen false matches
+                if sub_u == "PS1" and any(x in pl_low for x in ("playstation 2", "playstation 3", "playstation 4", "playstation 5", "vita", "psp", "portable")):
+                    continue
+                plat_match = _lb_plat_matches(pl_low, plat_hints, sub_u, plat_u)
+                if not plat_match and pl_low:
+                    if is_console_target and any(vp in pl_low for vp in _LB_VINTAGE_COMPUTER_PLATS):
+                        continue
+                    # Modern console targets (PS4/PS5/Switch/NS2) must NOT fall back to unrelated ancient platforms
+                    if is_modern_console and not any(x in pl_low for x in ("playstation 4", "playstation 5", "nintendo switch", "xbox one", "xbox series", "windows", "pc")):
+                        continue
+                    # Check release year mismatch when platform didn't match (e.g. 1989 DOS vs 2013 PS4, 1980 Apple II vs 1995 SS)
+                    m_ry = re.match(r"(\d{4})", str(_rv("releaseDate") or "").strip())
+                    lb_yr = int(m_ry.group(1)) if m_ry else None
+                    if lb_yr is not None and gy is not None and abs(lb_yr - gy) >= 8:
+                        continue
+                    if is_modern_console and lb_yr is not None and lb_yr < 2005:
+                        continue
+
                 stars_raw = _rv("communityRating")
                 votes_raw = _rv("totalVotes")
                 overview = str(_rv("overview") or "").strip()
                 stars = float(stars_raw) if isinstance(stars_raw, (int, float)) else 0.0
                 votes = int(votes_raw) if isinstance(votes_raw, (int, float)) else 0
-                plat_match = bool(plat_hints and any(h in plat_name.lower() for h in plat_hints))
                 rec = {
                     "source": "launchbox",
                     "score100": round(stars * 20.0, 1) if (0.5 <= stars <= 5.0 and votes >= 2) else None,
@@ -1202,9 +1434,15 @@ def fetch_launchbox(client: httpx.Client, en_name: str, sub_platform: str = "") 
                     "_overview": overview,
                     "_plat_match": plat_match,
                 }
-                if best_hit is None or (plat_match and not best_hit.get("_plat_match")) or (votes > best_hit.get("count", 0) and not best_hit.get("_plat_match")):
+                if (
+                    best_hit is None
+                    or (plat_match and not best_hit.get("_plat_match"))
+                    or (plat_match == best_hit.get("_plat_match") and rec["score100"] is not None and best_hit.get("score100") is None)
+                    or (plat_match == best_hit.get("_plat_match") and rec["score100"] is not None and votes > best_hit.get("count", 0))
+                    or (not plat_match and not best_hit.get("_plat_match") and best_hit.get("score100") is None and len(overview) > len(best_hit.get("_overview") or ""))
+                ):
                     best_hit = rec
-                if plat_match and rec["score100"] is not None:
+                if plat_match and rec["score100"] is not None and len(overview) >= 28:
                     break
             if best_hit and (best_hit["score100"] is not None or best_hit.get("_overview")):
                 return best_hit
@@ -2383,7 +2621,7 @@ def _is_suspicious_acronym_en(en: str, name: str) -> bool:
 
 
 def _candidate_en_names(game: dict[str, Any]) -> list[str]:
-    """Return prioritized English search titles: real English names first, demoting suspicious short acronyms."""
+    """Return prioritized English search titles: clean English names first, demoting suspicious short acronyms."""
     name = str(game.get("name") or "").strip()
     en = str(game.get("en_name") or "").strip()
     primary: list[str] = []
@@ -2400,22 +2638,32 @@ def _candidate_en_names(game: dict[str, Any]) -> list[str]:
         seen.add(k)
         bucket.append(s)
 
+    def _push_with_clean(val: str, bucket: list[str], prefer_clean: bool = False) -> None:
+        cleaned = _clean_en_search_title(val)
+        if prefer_clean and cleaned and cleaned.lower() != (val or "").strip().lower():
+            _push(cleaned, bucket)
+            _push(val, bucket)
+        else:
+            _push(val, bucket)
+            if cleaned and cleaned.lower() != (val or "").strip().lower():
+                _push(cleaned, bucket)
+
     if en:
         if _is_suspicious_acronym_en(en, name):
             _push(en, demoted)
         else:
-            _push(en, primary)
+            _push_with_clean(en, primary, prefer_clean=bool(_LEADING_JUNK_PREFIX_RE.search(en) or _DECOR_JOINER_RE.search(en) or _INVERTED_THE_RE.match(en)))
     if name:
-        _push(name, primary)
+        _push_with_clean(name, primary, prefer_clean=bool(_LEADING_JUNK_PREFIX_RE.search(name) or _DECOR_JOINER_RE.search(name) or _INVERTED_THE_RE.match(name)))
     for a in (game.get("aliases") or []):
         s = str(a or "").strip()
         if _is_suspicious_acronym_en(s, name):
             _push(s, demoted)
         else:
-            _push(s, primary)
+            _push_with_clean(s, primary)
     rom_hint = _extract_rom_ascii_hint(game)
     if rom_hint:
-        _push(rom_hint, primary)
+        _push_with_clean(rom_hint, primary)
     return primary + demoted
 
 
@@ -2452,10 +2700,16 @@ def _needs_ai_enrichment(
     }
     all_sources = set(merged.keys())
 
-    missing_primary = ("steam" not in verified_sources) and ("mc_critic" not in verified_sources)
     have_auth_media = sum(1 for k in AUTHORITATIVE_ENRICH_SOURCES if k in all_sources)
-    missing_media = have_auth_media < 2
-    want_fill = missing_primary or missing_media
+    has_critic_agg = bool(all_sources & {"mc_critic", "opencritic"})
+    # Two-pillar fairness guard: a game's critic pillar is already solid if it has >=2 authoritative media
+    # (incl. mc_critic) with verified/multi-source backing, OR a critic aggregator (MC/OpenCritic) + >=3 total sources.
+    # Games with 0 critic sources NEVER satisfy this and always retain AI enrichment eligibility.
+    critic_pillar_solid = (
+        (have_auth_media >= 2 and (bool(verified_sources) or len(all_sources) >= 3))
+        or (has_critic_agg and len(all_sources) >= 3)
+    )
+    want_fill = not critic_pillar_solid
     missing_note = not str(game.get("gc_score_note") or "").strip()
     needs_ai = (not en_name) or want_fill or missing_note
     return needs_ai, want_fill
@@ -2486,13 +2740,13 @@ def _format_have_summary(ratings_map: dict[str, dict[str, Any]]) -> str:
 
 
 _AI_RATING_RULES_PROMPT = (
-    "- Metacritic 媒体分（mc_critic：Metascore 0-100 及媒体评测数 count）与玩家分（mc_user：0-10 及评分人数 count）\n"
-    "- OpenCritic（opencritic：Top Critic Average 0-100、评测数 count、媒体推荐率 recommend_pct 0-100、评级 tier；OpenCritic 成立于 2015 年底，2014 年及之前发售的经典游戏请填 null，切勿填后期移植版评分）\n"
+    "- Metacritic 媒体分（mc_critic：Metascore 0-100 及可选媒体评测数 count）与玩家分（mc_user：0-10 及可选评分人数 count）\n"
+    "- OpenCritic（opencritic：Top Critic Average 0-100、可选 count / recommend_pct 0-100 / tier；OpenCritic 成立于 2015 年底，2014 年及之前发售的经典游戏请直接省略 opencritic，切勿填后期移植版评分）\n"
     "- 国际权威单项媒体：IGN（ign：0-10）、GameSpot（gamespot：0-10）、Fami通（famitsu：0-40，对任天堂/日式/主机大作尤为重要）、Edge（edge：0-10）\n"
-    "- 平台商店（仅适用对应平台且查得到时填写）：PlayStation 商店（ps_store：0-5星及人数，仅PS游戏）、Nintendo 玩家评分（nintendo：0-5星及人数，仅NS/NS2）。\n"
+    "- 平台商店（仅适用对应平台且查得到时填写）：PlayStation 商店（ps_store：0-5星及可选人数，仅PS游戏）、Nintendo 玩家评分（nintendo：0-5星及可选人数，仅NS/NS2）。\n"
     "- 严禁引用任何中国国内商业游戏媒体及国内评分站点（如游民星空、机核、游研社、3DM、游侠网、A9VG、篝火营地、豆瓣等），不要在任何字段或 other_media 中出现。\n"
-    "原则：只填写明确确认的真实数字，查不到或不确定务必填 null，严禁估算或编造！\n"
-    "民间汉化/别名识别：部分复古模拟器标题为民间汉化中文名（如《太阳的表决》实为《Sol Divide》，《劲爆热鼠》实为《Running High》，《森林卫士》实为《Growl》），请结合平台与 ROM 文件名辨认真实官方英文名；严禁将中文名逐字机翻成不存在的假罗马音、假英文或拼音缩写，无法确信官方英文名时 en_name 请填 \"\"。\n"
+    "原则：只输出明确确认的真实数字，查不到或不确定的字段请**直接省略**（不要输出 null、空对象、空数组或空 url），严禁估算或编造！\n"
+    "民间汉化/别名识别：部分复古模拟器标题为民间汉化中文名（如《太阳的表决》实为《Sol Divide》，《劲爆热鼠》实为《Running High》，《森林卫士》实为《Growl》），请结合平台与 ROM 文件名辨认真实官方英文名；严禁将中文名逐字机翻成不存在的假罗马音、假英文或拼音缩写，无法确信官方英文名时省略 en_name。\n"
     "版本区分：完全重制版（Remake，如 2023 版 Resident Evil 4）与原版（如 2005 原版及 2014 Ultimate HD 高清移植版）必须严格区分，绝不混用评分；"
     "对于 Switch 2 Edition / 高清强化版等，若该版有独立 Metascore/OpenCritic 优先填该版，若 IGN/GameSpot/Fami通/Edge 仅评测过原版则可填原版对应权威分。\n"
 )
@@ -2538,20 +2792,14 @@ def _ai_enrich(
             "请联网检索并补充**缺失**的国际权威媒体与玩家评分：\n" + _AI_RATING_RULES_PROMPT
             if want_fill else "已有数据足够，不需要补充评分，只需核对英文名/别名并完成下面的解读。\n"
         )
-        + "最后基于全部数据给出一句 40 字内的口碑解读，并给出对综合分的修正值 adjust（-3 到 3 之间的整数，仅在存在评论轰炸、口碑反转、版本差异等公式无法体现的情况时才非 0）。\n"
-        "返回严格 JSON：\n"
-        '{"en_name": "官方英文名", "aliases": ["官方中文名", "日文原名", "常见简称"], '
-        '"mc_critic": {"score": 0-100或null, "count": 整数或null, "url": ""}, '
-        '"mc_user": {"score": 0-10或null, "count": 整数或null, "url": ""}, '
-        '"opencritic": {"score": 0-100或null, "count": 整数或null, "recommend_pct": 0-100或null, "tier": "Mighty/Strong/Fair/Weak或空", "url": ""}, '
-        '"ign": {"score": 0-10或null, "url": ""}, '
-        '"gamespot": {"score": 0-10或null, "url": ""}, '
-        '"famitsu": {"score": 0-40或null, "url": ""}, '
-        '"edge": {"score": 0-10或null, "url": ""}, '
-        '"ps_store": {"stars": 0-5或null, "count": 整数或null, "url": ""}, '
-        '"nintendo": {"stars": 0-5或null, "count": 整数或null, "url": ""}, '
-        '"other_media": [], "web_score": 0-100或null（仅当以上主流分全缺失时填写）, '
-        '"note": "口碑解读", "adjust": 0}'
+        + "最后基于全部数据给出一句 40 字内的口碑解读 note；仅在存在评论轰炸、口碑反转、版本差异等公式无法体现的情况时才输出非 0 的 adjust（-3 到 3 整数，为 0 则省略）。\n"
+        "返回严格且精简的 JSON（**仅输出确认有值的字段，所有未知/为空字段及空 url 一律省略**；ign/gamespot/famitsu/edge 可直接写数字）：\n"
+        '{"en_name": "Elden Ring", "aliases": ["艾尔登法环"], '
+        '"mc_critic": {"score": 96, "count": 93}, "mc_user": {"score": 8.5, "count": 27280}, '
+        '"opencritic": {"score": 95, "count": 150, "recommend_pct": 98, "tier": "Mighty"}, '
+        '"ign": 10, "gamespot": 10, "famitsu": 39, "edge": 10, '
+        '"note": "开放世界魂系巅峰之作"}'
+        "（仅当适用对应平台且确知星级时输出 ps_store/nintendo；仅当以上主流分全缺失时才输出 web_score 0-100）"
     )
     try:
         res = ai_service._call_llm(
@@ -2602,7 +2850,7 @@ def _fetch_en_public_sources(
     if "backloggd" not in already_have:
         jobs.append(lambda: fetch_backloggd(client, en, release_year=rel_yr))
     if is_retro and "launchbox" not in already_have:
-        jobs.append(lambda: fetch_launchbox(client, en, sub_plat))
+        jobs.append(lambda: fetch_launchbox(client, en, sub_plat, platform=plat_str, release_year=rel_yr))
     if allow_xbox and "xbox_store" not in already_have:
         jobs.append(lambda: fetch_xbox(client, en))
     if settings.get("igdb_client_id") and settings.get("igdb_client_secret") and ("igdb_critic" not in already_have or "igdb_user" not in already_have):
@@ -2686,8 +2934,16 @@ def _apply_ai_enrichment(
         # Probe missing verified public sources for newly discovered `cand` (and unprobed `en_name` from direct_ai_pool),
         # never wasting time re-scraping the exact same title that already failed in Phase 1!
         probe_titles: list[str] = []
+        raw_cands: list[str] = []
         for t_c in (cand, en_name):
             t_s = str(t_c or "").strip()
+            if not t_s:
+                continue
+            cleaned_t = _clean_en_search_title(t_s)
+            if cleaned_t and cleaned_t.lower() != t_s.lower():
+                raw_cands.append(cleaned_t)
+            raw_cands.append(t_s)
+        for t_s in raw_cands:
             if t_s and re.search(r"[A-Za-z]", t_s) and t_s.lower() not in probed_l and t_s.lower() not in [x.lower() for x in probe_titles]:
                 probe_titles.append(t_s)
         if probe_titles:
@@ -2708,17 +2964,26 @@ def _apply_ai_enrichment(
                         client, pt_name, game, settings, already_have=cur_v,
                         put=put, parallel_sources=parallel_sources, cancel_event=cancel_event,
                     )
-                    # Self-heal broken en_name in DB when AI's corrected title yields a verified public hit!
-                    if not had_en_verified and pt_name == cand and cand.lower() != (en_name or "").lower():
+                    # Self-heal broken/empty en_name in DB when AI's or cleaned title yields a verified public hit!
+                    cur_saved_en = str(game.get("en_name") or "").strip().lower()
+                    if not had_en_verified and pt_name.lower() != cur_saved_en:
                         after_v = _protected_for_ai(existing, found)
                         if any(s in after_v for s in _EN_VERIFIED_SRCS):
-                            en_name = cand[:120]
+                            en_name = pt_name[:120]
                             db.update_game_rating_meta(game_id, {"en_name": en_name})
                             had_en_verified = True
 
     verified_have = _protected_for_ai(existing, found)
     if "bangumi" not in verified_have and (ai_aliases or cand):
-        put(fetch_bangumi(client, [cand, *ai_aliases, _strip_edition_suffix(name)]))
+        put(
+            fetch_bangumi(
+                client,
+                [cand, *ai_aliases, _strip_edition_suffix(name)],
+                platform=plat_str,
+                sub_platform=str(game.get("sub_platform") or ""),
+                release_year=rel_yr,
+            )
+        )
 
     protected_ai = _protected_for_ai(existing, found)
     for rec in _parse_ai_rating_records(
@@ -2812,13 +3077,27 @@ def refresh_game_ratings(
         if appid and appid.isdigit():
             phase1_jobs.append(lambda: fetch_steam(client, appid))
             phase1_jobs.append(lambda: fetch_mc_via_steam(client, appid, en_name or name))
-        phase1_jobs.append(lambda: fetch_bangumi(client, [name, *en_cands[:2], *aliases_existing]))
+        # Prefer confirmed [name, g.en_name] + CJK/Kana aliases (for JP/CN titles indexed under native name on Bangumi!)
+        confirmed_en = str(g.get("en_name") or "").strip()
+        cjk_aliases = [
+            str(a).strip() for a in aliases_existing
+            if str(a or "").strip() and re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", str(a))
+        ]
+        bgm_cands = [name]
+        if confirmed_en and confirmed_en.lower() != name.lower():
+            bgm_cands.append(confirmed_en)
+        if not re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", name):
+            bgm_cands.extend(cjk_aliases[:2])
+        if not confirmed_en:
+            bgm_cands.extend([str(a).strip() for a in aliases_existing[:3] if str(a or "").strip()])
+        bgm_cands = list(dict.fromkeys([c for c in bgm_cands if c]))
+        phase1_jobs.append(lambda: fetch_bangumi(client, bgm_cands, platform=plat_str, sub_platform=sub_plat, release_year=rel_yr))
         if en_name:
             phase1_jobs.append(lambda: fetch_mc_bundle(client, en_name, release_year=rel_yr))
             phase1_jobs.append(lambda: fetch_wikipedia_reviews(client, en_name, release_year=rel_yr, platform=plat_str, sub_platform=sub_plat))
             phase1_jobs.append(lambda: fetch_backloggd(client, en_name, release_year=rel_yr))
             if is_retro:
-                phase1_jobs.append(lambda: fetch_launchbox(client, en_name, sub_plat))
+                phase1_jobs.append(lambda: fetch_launchbox(client, en_name, sub_plat, platform=plat_str, release_year=rel_yr))
             if allow_xbox:
                 phase1_jobs.append(lambda: fetch_xbox(client, en_name))
             if settings.get("igdb_client_id") and settings.get("igdb_client_secret"):
@@ -3023,22 +3302,20 @@ def _ai_enrich_batch(
     search_verb = "请联网检索并逐一核实" if use_search else "请为以下每款游戏核对官方英文名与别名，并按每行指定的模式补充"
     prompt = (
         f"你是严谨的游戏资料编辑。{search_verb}以下每款游戏的官方英文名、别名及**缺失**的国际权威媒体与玩家评分（尤其是近两年新作与日式/主机游戏的 IGN / Fami通 / GameSpot / OpenCritic / Metacritic / Edge）：\n"
-        "1. en_name：官方英文名（如已是英文可复述）；aliases：1~3 个其它语言译名或简称（中/英/日）。\n"
-        "2. 当模式为「补全评分+解读」时，补充以下缺失字段（模式为「仅核对英文名+解读」时评分子字段可全填 null）：\n"
+        "1. en_name：官方英文名（如已是英文可省略或复述）；aliases：1~3 个其它语言译名或简称（无则省略）。\n"
+        "2. 当模式为「补全评分+解读」时，仅补充确认的缺失评分（模式为「仅核对英文名+解读」时不输出任何评分字段）：\n"
         + _AI_RATING_RULES_PROMPT
-        + "3. web_score：0-100 整数或 null（仅当以上主流分与已有评分全缺失时才填写，不认识填 null）。\n"
-        "4. note：40 字内口碑一句话解读（不认识填 \"\"）；adjust：-3 到 3 整数（仅存在评论轰炸、口碑反转、版本差异等公式无法体现的情况时才非 0，通常为 0）。\n\n"
+        + "3. web_score：0-100 整数（仅当以上主流分与已有评分全缺失且确知该作口碑时才输出，否则省略）。\n"
+        "4. note：35 字内口碑一句话解读（不认识则省略）；adjust：-3 到 3 非 0 整数（仅特殊口碑反转/轰炸时才输出，为 0 则省略）。\n\n"
         "【待处理游戏】\n" + "\n".join(lines) + "\n\n"
-        "返回严格 JSON（必须包含上述全部 id，每款游戏字段结构完全一致）：\n"
-        '{"items": [{"id": 123, "en_name": "Elden Ring", "aliases": ["艾尔登法环", "老头环"], '
-        '"mc_critic": {"score": 96, "count": 93, "url": ""}, '
-        '"mc_user": {"score": 8.5, "count": 27280, "url": ""}, '
-        '"opencritic": {"score": 95, "count": 150, "recommend_pct": 98, "tier": "Mighty", "url": ""}, '
-        '"ign": {"score": 10, "url": ""}, "gamespot": {"score": 10, "url": ""}, '
-        '"famitsu": {"score": 39, "url": ""}, "edge": {"score": 10, "url": ""}, '
-        '"ps_store": {"stars": null, "count": null, "url": ""}, '
-        '"nintendo": {"stars": null, "count": null, "url": ""}, '
-        '"other_media": [], "web_score": null, "note": "开放世界魂系巅峰之作", "adjust": 0}]}'
+        "返回严格且极简的 JSON（必须包含上述全部 id；**严禁输出任何 null、空对象、空数组、空 url 或 adjust:0，没有的字段直接省略**；ign/gamespot/famitsu/edge 直接写数字）：\n"
+        '{"items": ['
+        '{"id": 123, "en_name": "Elden Ring", "aliases": ["艾尔登法环"], '
+        '"mc_critic": {"score": 96, "count": 93}, "mc_user": {"score": 8.5, "count": 27280}, '
+        '"opencritic": {"score": 95, "count": 150, "recommend_pct": 98, "tier": "Mighty"}, '
+        '"ign": 10, "gamespot": 10, "famitsu": 39, "edge": 10, "note": "开放世界魂系巅峰之作"}, '
+        '{"id": 456, "en_name": "Sol Divide", "aliases": ["太阳的表决"], "note": "彩京出品奇幻横版射击"}'
+        "]}"
     )
     for attempt in range(2):
         if cancel_event and cancel_event.is_set():
@@ -3258,6 +3535,7 @@ def batch_refresh(
 
     done = 0
     ok_ids: set[int] = set()
+    meta_ids: set[int] = set()
     stage1_split = 2 if not stage1_pool else (65 if use_ai else 100)
     need_ai_list: list[dict[str, Any]] = []
     abort_exc: BaseException | None = None
@@ -3341,8 +3619,8 @@ def batch_refresh(
                 else:
                     note_only_pool.append(g_need)
 
-            # Only shrink batches to 5 when paid live web search is explicitly requested; otherwise pack 12/call
-            chunk_size = 5 if (eff_batch_search and _rcfg.get("provider") == "gemini") else 12
+            # Pack 16/call in cost-saving mode (sparse JSON keeps each batch ~1.5-2k out tokens); shrink to 5 for paid live web search
+            chunk_size = 5 if (eff_batch_search and _rcfg.get("provider") == "gemini") else 16
             score_chunks = [score_ai_pool[i : i + chunk_size] for i in range(0, len(score_ai_pool), chunk_size)]
             note_chunks = [note_only_pool[i : i + 30] for i in range(0, len(note_only_pool), 30)]
             total_ai_batches = len(score_chunks) + len(note_chunks)
@@ -3354,43 +3632,38 @@ def batch_refresh(
                     f"AI 补充（{mode_tag} · {ai_workers}路并发）：补分 {len(score_ai_pool)} 款 + 仅写点评 {len(note_only_pool)} 款，共 {total_ai_batches} 批...",
                 )
 
-            def _stage2_note_chunk(batch: list[dict[str, Any]]) -> list[int]:
+            def _stage2_note_chunk(batch: list[dict[str, Any]]) -> tuple[list[int], list[int], list[dict[str, Any]]]:
                 if cancel_event and cancel_event.is_set():
-                    return []
+                    return [], [], []
                 notes_map = _ai_notes_only_batch(batch, settings, cancel_event=cancel_event)
-                updated_ids: list[int] = []
+                meta_only: list[int] = []
                 for gid, note_txt in notes_map.items():
                     if cancel_event and cancel_event.is_set():
                         break
                     db.update_game_rating_meta(gid, {"gc_score_note": note_txt})
-                    updated_ids.append(gid)
-                return updated_ids
+                    meta_only.append(gid)
+                return [], meta_only, []
 
-            def _stage2_chunk(batch: list[dict[str, Any]]) -> list[int]:
+            def _stage2_chunk(batch: list[dict[str, Any]], collect_missed: bool = True) -> tuple[list[int], list[int], list[dict[str, Any]]]:
                 if cancel_event and cancel_event.is_set():
-                    return []
+                    return [], [], []
                 cli = _get_cli()
                 ai_map = _ai_enrich_batch(batch, settings, cancel_event=cancel_event, use_web_search=eff_batch_search)
                 batch_had_any = bool(ai_map)
                 hit_ids: list[int] = []
+                meta_only: list[int] = []
+                missed_items: list[dict[str, Any]] = []
                 for g_item in batch:
                     if cancel_event and cancel_event.is_set():
                         break
                     gid = int(g_item["id"])
-                    existing = {r["source"]: r for r in db.list_game_ratings(gid)}
                     ai = ai_map.get(gid)
-                    if not ai and batch_had_any:
-                        # Fallback to single-game lookup ONLY when batch partially succeeded and omitted this item
-                        ai = _ai_enrich(
-                            g_item,
-                            existing,
-                            want_fill=bool(g_item.get("_want_fill", True)),
-                            settings=settings,
-                            cancel_event=cancel_event,
-                            allow_web_search=eff_batch_search,
-                        )
                     if not ai:
+                        # Collect omitted items for consolidated batch retry instead of firing costly single-game calls!
+                        if collect_missed and batch_had_any:
+                            missed_items.append(g_item)
                         continue
+                    existing = {r["source"]: r for r in db.list_game_ratings(gid)}
                     manual = {k for k, v in existing.items() if v.get("is_manual")}
                     found_i: dict[str, dict[str, Any]] = {}
                     alias_bag_i: list[str] = []
@@ -3456,15 +3729,20 @@ def batch_refresh(
                         recompute_game(gid)
                         if found_i:
                             hit_ids.append(gid)
-                return hit_ids
+                        else:
+                            meta_only.append(gid)
+                    else:
+                        meta_only.append(gid)
+                return hit_ids, meta_only, missed_items
 
             done_c = 0
+            missed_ai_pool: list[dict[str, Any]] = []
             aex = ThreadPoolExecutor(max_workers=ai_workers, thread_name_prefix="gc-ratings-ai")
             afuts: dict[Any, int] = {}
             b_idx = 0
             for ch in score_chunks:
                 b_idx += 1
-                afuts[aex.submit(_stage2_chunk, ch)] = b_idx
+                afuts[aex.submit(_stage2_chunk, ch, True)] = b_idx
             for ch in note_chunks:
                 b_idx += 1
                 afuts[aex.submit(_stage2_note_chunk, ch)] = b_idx
@@ -3472,8 +3750,13 @@ def batch_refresh(
                 for fut in as_completed(afuts):
                     done_c += 1
                     try:
-                        for hid in (fut.result() or []):
+                        h_ids, m_only, m_items = fut.result() or ([], [], [])
+                        for hid in h_ids:
                             ok_ids.add(int(hid))
+                        for mid in m_only:
+                            meta_ids.add(int(mid))
+                        if m_items:
+                            missed_ai_pool.extend(m_items)
                     except Exception as exc:
                         if _ais._is_non_retryable_ai_error(exc) or "鉴权失败" in str(exc) or "401" in str(exc) or "403" in str(exc):
                             abort_exc = exc
@@ -3485,13 +3768,40 @@ def batch_refresh(
                             from app.task_manager import TaskCancelledError
                             raise TaskCancelledError("任务已被用户撤销")
                         if progress_cb:
-                            pct = stage1_split + int(done_c / max(1, total_ai_batches) * (100 - stage1_split))
-                            progress_cb(pct, f"AI 批量补充 ({ai_workers}路并发) [{done_c}/{total_ai_batches}批 · 总命中 {len(ok_ids)}/{total}]")
+                            pct = stage1_split + int(done_c / max(1, total_ai_batches) * (99 - stage1_split))
+                            handled = min(total, len(ok_ids | meta_ids))
+                            progress_cb(pct, f"AI 批量补充 ({ai_workers}路并发) [{done_c}/{total_ai_batches}批 · 新补评分 {len(ok_ids)} · 已核对 {handled}/{total}]")
                     except BaseException as exc:
                         abort_exc = exc
                         for f in afuts:
                             f.cancel()
                         break
+
+                # Consolidated batch retry for any items omitted from partial batch outputs (replaces N single-game calls!)
+                if abort_exc is None and missed_ai_pool and not (cancel_event and cancel_event.is_set()):
+                    retry_chunks = [missed_ai_pool[i : i + chunk_size] for i in range(0, len(missed_ai_pool), chunk_size)]
+                    if progress_cb:
+                        progress_cb(99, f"AI 漏项合并补查（{len(missed_ai_pool)} 款 · {len(retry_chunks)} 批）...")
+                    rfuts = [aex.submit(_stage2_chunk, ch, False) for ch in retry_chunks]
+                    for fut in as_completed(rfuts):
+                        try:
+                            h_ids, m_only, _ = fut.result() or ([], [], [])
+                            for hid in h_ids:
+                                ok_ids.add(int(hid))
+                            for mid in m_only:
+                                meta_ids.add(int(mid))
+                        except Exception as exc:
+                            if _ais._is_non_retryable_ai_error(exc) or "鉴权失败" in str(exc) or "401" in str(exc) or "403" in str(exc):
+                                abort_exc = exc
+                                for f in rfuts:
+                                    f.cancel()
+                                break
+                        if cancel_event and cancel_event.is_set():
+                            from app.task_manager import TaskCancelledError
+                            abort_exc = TaskCancelledError("任务已被用户撤销")
+                            for f in rfuts:
+                                f.cancel()
+                            break
             finally:
                 aex.shutdown(wait=(abort_exc is None), cancel_futures=(abort_exc is not None))
     finally:
@@ -3507,10 +3817,18 @@ def batch_refresh(
             raise abort_exc if isinstance(abort_exc, TaskCancelledError) else TaskCancelledError("任务已被用户撤销")
         raise abort_exc
     ok_total = min(total, len(ok_ids))
+    meta_only_total = len(meta_ids - ok_ids)
+    handled_total = min(total, len(ok_ids | meta_ids))
+    summary = (
+        f"评分刷新完成（{eff_workers}路并发）：新补评分 {ok_total} 款，核对/补点评 {meta_only_total} 款（共处理 {handled_total}/{total} 款）"
+        if meta_only_total > 0
+        else f"评分刷新完成（{eff_workers}路并发）：{ok_total}/{total} 款游戏获取到评分"
+    )
     return {
         "ok": True,
         "total": total,
         "updated": ok_total,
+        "checked": handled_total,
         "workers": eff_workers,
-        "summary_text": f"评分刷新完成（{eff_workers}路并发）：{ok_total}/{total} 款游戏获取到评分",
+        "summary_text": summary,
     }

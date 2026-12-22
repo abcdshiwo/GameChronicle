@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import string
 import winreg
@@ -198,24 +199,25 @@ def _scan_gog() -> list[dict[str, Any]]:
                             if not name:
                                 continue
                             seen.add(gid)
-                            game_dir = Path(gpath) if gpath else Path()
+                            game_dir = Path(gpath) if gpath else None
                             exes: list[str] = []
                             for e in (exe_file, Path(exe_full).name if exe_full else ""):
                                 el = e.strip().lower()
                                 if el.endswith(".exe") and el not in exes:
                                     exes.append(el)
-                            if game_dir.exists():
+                            dir_exists = bool(game_dir and game_dir.exists())
+                            if dir_exists and game_dir is not None:
                                 for cand in steam_import._find_candidate_exes(game_dir):
                                     if cand not in exes:
                                         exes.append(cand)
-                            cover = _find_local_art(game_dir) if game_dir.exists() else ""
+                            cover = _find_local_art(game_dir) if (dir_exists and game_dir is not None) else ""
                             out.append(
                                 {
                                     "platform": "GOG",
                                     "external_id": f"gog:{gid}",
                                     "steam_appid": "",
                                     "name": name,
-                                    "install_dir": str(game_dir) if game_dir.exists() else "",
+                                    "install_dir": str(game_dir) if (dir_exists and game_dir is not None) else "",
                                     "process_names": exes[:4],
                                     "cover_source": cover,
                                     "last_played": 0,
@@ -321,7 +323,7 @@ def _scan_ubisoft() -> list[dict[str, Any]]:
                     with winreg.OpenKey(parent, uid) as k:
                         inst, _ = winreg.QueryValueEx(k, "InstallDir")
                         p = Path(str(inst).strip())
-                        if not p.exists():
+                        if not p.exists() or _is_steam_library_dir(str(p)):
                             continue
                         exes = steam_import._find_candidate_exes(p)
                         out.append(
@@ -343,10 +345,52 @@ def _scan_ubisoft() -> list[dict[str, Any]]:
     return out
 
 
+_QUESTION_TITLE_START_RE = re.compile(
+    r"^(?:what|who|why|where|when|how|which|is|are|am|was|were|do|does|did|can|could|will|would|should|have|has|had)\b",
+    re.IGNORECASE,
+)
+
+
+def _norm_install_dir(p: str) -> str:
+    raw = str(p or "").strip().strip('"')
+    if not raw:
+        return ""
+    norm = os.path.normpath(raw).rstrip("\\/").lower()
+    if norm in (".", "..") or (len(norm) <= 2 and norm.endswith(":")):
+        return ""
+    return norm
+
+
+def _is_steam_library_dir(p: str) -> bool:
+    return "\\steamapps\\common\\" in (_norm_install_dir(p) + "\\")
+
+
+def _clean_registry_display_name(raw: str) -> str:
+    """Clean ANSI-corrupted trademark '?' written by EA/Windows installers on CJK locales (e.g. 'Fallen Order?' -> 'Fallen Order')."""
+    s = re.sub(r"[\x00-\x1f\ufffd]+", "", str(raw or "")).strip()
+    if not s or "?" not in s:
+        return s
+    # Keep real CJK or interrogative English titles intact (e.g. "What Remains of Edith Finch?")
+    if re.search(r"[\u4e00-\u9fff\u3040-\u30ff]", s):
+        return s
+    # Replace inline corrupted trademark '?' between word and space/digit/punctuation (e.g. "Battlefield? 1", "STAR WARS?: Squadrons")
+    s = re.sub(r"(?<=[A-Za-z0-9])\?(?=\s*[:(\[]|\s+[A-Za-z0-9])", "", s)
+    # Strip trailing corrupted '?' when title is clearly NOT an English question
+    is_english_question = bool(
+        _QUESTION_TITLE_START_RE.match(s)
+        or re.search(r"\bguess\s+who\b", s, re.I)
+        or re.search(r",\s+(?:what|who|where|when|why|how|can|is|are|do|did)\b", s, re.I)
+    )
+    if s.endswith("?") and not is_english_question:
+        s = s.rstrip("?").strip()
+    return re.sub(r"\s+", " ", s).strip()
+
+
 def _scan_ea_and_publishers() -> list[dict[str, Any]]:
     """Scan EA Games registry + Windows Uninstall registry for Blizzard/Riot/HoYoverse/WeGame/etc."""
     out: list[dict[str, Any]] = []
     seen_names: set[str] = set()
+    seen_dirs: set[str] = set()
 
     # 1. EA Games registry
     for sub in (r"SOFTWARE\WOW6432Node\EA Games", r"SOFTWARE\EA Games"):
@@ -363,15 +407,25 @@ def _scan_ea_and_publishers() -> list[dict[str, Any]]:
                         with winreg.OpenKey(parent, gname) as k:
                             inst, _ = winreg.QueryValueEx(k, "Install Dir")
                             p = Path(str(inst).strip())
-                            if not p.exists() or gname.lower() in seen_names:
+                            nd = _norm_install_dir(str(p))
+                            clean_nm = _clean_registry_display_name(gname)
+                            if (
+                                not p.exists()
+                                or not clean_nm
+                                or _is_steam_library_dir(str(p))
+                                or clean_nm.lower() in seen_names
+                                or (nd and nd in seen_dirs)
+                            ):
                                 continue
-                            seen_names.add(gname.lower())
+                            seen_names.add(clean_nm.lower())
+                            if nd:
+                                seen_dirs.add(nd)
                             out.append(
                                 {
                                     "platform": "EA App",
                                     "external_id": f"ea:{gname}",
                                     "steam_appid": "",
-                                    "name": gname,
+                                    "name": clean_nm,
                                     "install_dir": str(p),
                                     "process_names": steam_import._find_candidate_exes(p)[:4],
                                     "cover_source": _find_local_art(p),
@@ -399,8 +453,12 @@ def _scan_ea_and_publishers() -> list[dict[str, Any]]:
                         i += 1
                     except OSError:
                         break
-                    # Skip Steam / GOG entries handled by dedicated scanners
-                    if kname.startswith("Steam App ") or kname.endswith("_is1") and "gog" in kname.lower():
+                    # Skip Steam / GOG / Ubisoft entries handled by dedicated scanners
+                    if (
+                        kname.startswith("Steam App ")
+                        or kname.startswith("Uplay Install ")
+                        or (kname.endswith("_is1") and "gog" in kname.lower())
+                    ):
                         continue
                     try:
                         with winreg.OpenKey(parent, kname) as k:
@@ -410,10 +468,13 @@ def _scan_ea_and_publishers() -> list[dict[str, Any]]:
                                     return str(val).strip()
                                 except Exception:
                                     return ""
-                            dname = _q("DisplayName")
+                            dname = _clean_registry_display_name(_q("DisplayName"))
                             pub = _q("Publisher")
                             inst = _q("InstallLocation")
                             if not dname or not inst:
+                                continue
+                            # Skip Steam-owned install directories (e.g. EA/Rockstar sub-installers inside \steamapps\common\)
+                            if _is_steam_library_dir(inst):
                                 continue
                             dl = dname.lower()
                             pl = pub.lower()
@@ -422,13 +483,23 @@ def _scan_ea_and_publishers() -> list[dict[str, Any]]:
                             if not any(kp in pl or kp in dl for kp in KNOWN_GAME_PUBLISHERS):
                                 continue
                             p = Path(inst)
-                            if not p.exists() or dl in seen_names:
+                            nd = _norm_install_dir(str(p))
+                            if not p.exists() or dl in seen_names or (nd and nd in seen_dirs):
                                 continue
                             exes = steam_import._find_candidate_exes(p)
                             if not exes:
                                 continue
                             seen_names.add(dl)
-                            plat = "Battle.net" if "blizzard" in pl else ("WeGame" if "tencent" in pl or "wegame" in pl else "Windows")
+                            if nd:
+                                seen_dirs.add(nd)
+                            if "blizzard" in pl:
+                                plat = "Battle.net"
+                            elif "tencent" in pl or "wegame" in pl:
+                                plat = "WeGame"
+                            elif "electronic arts" in pl:
+                                plat = "EA App"
+                            else:
+                                plat = "Windows"
                             out.append(
                                 {
                                     "platform": plat,
@@ -514,11 +585,13 @@ def scan_all_pc_libraries(
     existing_steam_ids: set[str] | None = None,
     existing_ext_ids: set[str] | None = None,
     existing_names: set[str] | None = None,
+    existing_install_dirs: set[str] | None = None,
 ) -> dict[str, Any]:
     """Scan Steam, Epic, GOG, Xbox/XGP, Ubisoft, EA, Battle.net, Riot/WeGame & other installed PC games."""
     ex_steam = existing_steam_ids or set()
     ex_ext = existing_ext_ids or set()
-    ex_names = {n.lower() for n in (existing_names or set())}
+    ex_names = {n.lower() for n in (existing_names or set()) if n}
+    ex_dirs = {_norm_install_dir(d) for d in (existing_install_dirs or set()) if _norm_install_dir(d)}
 
     all_items: list[dict[str, Any]] = []
     counts: dict[str, int] = {}
@@ -529,6 +602,7 @@ def scan_all_pc_libraries(
     for g in st.get("games", []):
         if config.split_dlc_title(g.get("name") or ""):
             continue
+        nd = _norm_install_dir(g.get("install_dir") or "")
         item = {
             "platform": "Steam",
             "external_id": f"steam:{g['steam_appid']}",
@@ -538,7 +612,7 @@ def scan_all_pc_libraries(
             "process_names": g["process_names"],
             "cover_source": g["cover_source"],
             "last_played": g.get("last_played", 0),
-            "already_imported": g["already_imported"] or (g["name"].lower() in ex_names),
+            "already_imported": g["already_imported"] or (g["name"].lower() in ex_names) or (bool(nd) and nd in ex_dirs),
         }
         all_items.append(item)
         steam_added += 1
@@ -554,6 +628,7 @@ def scan_all_pc_libraries(
         ("其他 PC 启动器", _scan_ea_and_publishers),
     ]
     seen_lower_names = {g["name"].lower() for g in all_items}
+    seen_norm_dirs = {_norm_install_dir(g.get("install_dir") or "") for g in all_items if _norm_install_dir(g.get("install_dir") or "")}
     for label, fn in other_scanners:
         try:
             found = fn()
@@ -568,12 +643,16 @@ def scan_all_pc_libraries(
             ) or config.split_dlc_title(item.get("name") or ""):
                 continue
             nl = item["name"].lower()
-            if nl in seen_lower_names:
+            nd = _norm_install_dir(item.get("install_dir") or "")
+            if nl in seen_lower_names or (nd and nd in seen_norm_dirs):
                 continue
             seen_lower_names.add(nl)
+            if nd:
+                seen_norm_dirs.add(nd)
             item["already_imported"] = (
                 (item["external_id"] in ex_ext)
                 or (nl in ex_names)
+                or (bool(nd) and nd in ex_dirs)
             )
             all_items.append(item)
             added += 1

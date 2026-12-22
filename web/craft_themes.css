@@ -1,0 +1,1037 @@
+/* ============================================================================
+   GameChronicle · Craft Themes (藏品级游戏原生主题系列)
+   Anti-generic-AI design system: each theme transforms real surface material,
+   corner geometry, border weight, typography rhythm, tactile feedback & chrome
+   while keeping ALL legacy illustrated/anime themes 100% untouched!
+
+   Themes included (all set html[data-theme-craft="1"]):
+   1. curator-archive   — 深夜藏书阁 (Warm Walnut Darkroom + Brushed Brass + Cover Spotlight)
+   2. editorial-print   — 电玩纸本图鉴 (Archival Print Magazine / EDGE & Famitsu Editorial)
+   3. tactile-hardware  — 工业掌机 · 钛灰 (Teenage Engineering / PS1 Matte ABS Hardware)
+   4. ambient-console   — 主机原生 · 封面即主题 (Obsidian Minimal + Full Dynamic Cover Ambient)
+   5. retro-bios        — 黄金年代 · 记忆卡档案机 (CRT Phosphor Monitor + Memory Card BIOS)
+   ============================================================================ */
+
+/* ----------------------------------------------------------------------------
+   0. Shared Craft Foundations (Zero Blur Lag, Anti-Box-in-Box, Crisp Rhythm)
+   ---------------------------------------------------------------------------- */
+html[data-theme-craft="1"] {
+  --gc-ambient-rgb: var(--accent-rgb);
+  --gc-mono: "JetBrains Mono", "Cascadia Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  --gc-serif: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "STZhongsong", Georgia, "Microsoft YaHei UI", serif;
+}
+
+/* Remove generic AI glassmorphism blur & rainbow box-in-box noise across Craft themes */
+html[data-theme-craft="1"] .sidebar,
+html[data-theme-craft="1"] .panel,
+html[data-theme-craft="1"] .live-bar,
+html[data-theme-craft="1"] .kpi-card,
+html[data-theme-craft="1"] .game-hero,
+html[data-theme-craft="1"] .task-dock,
+html[data-theme-craft="1"] .lib-pager,
+html[data-theme-craft="1"] .sidebar-tracker {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+/* De-nest Game Detail synopsis box: replace heavy double-box with clean editorial left rule */
+html[data-theme-craft="1"] .gc-game-desc-box {
+  background: transparent !important;
+  border: none !important;
+  border-left: 3px solid var(--accent) !important;
+  border-radius: 0 !important;
+  padding: 4px 0 4px 14px !important;
+  margin-top: 12px !important;
+}
+html[data-theme-craft="1"] .gc-official-details {
+  border-top-style: solid !important;
+  border-top-color: var(--border) !important;
+}
+
+/* Crisp tabular numerals for playtime, counts, years & ratings */
+html[data-theme-craft="1"] .kpi-val,
+html[data-theme-craft="1"] .rt-score b,
+html[data-theme-craft="1"] .rt-mc,
+html[data-theme-craft="1"] .rt-steam,
+html[data-theme-craft="1"] .rt-plain,
+html[data-theme-craft="1"] .game-card-sub,
+html[data-theme-craft="1"] .session-meta {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Hide floating particle canvas cleanly while on Craft themes (legacy themes remain 100% unaffected!) */
+html[data-theme-craft="1"] #gcParticleCanvas {
+  opacity: 0 !important;
+  visibility: hidden !important;
+}
+
+/* Keep Craft themes' matte paper, brushed hardware & live cover ambient backdrop 100% pure
+   (user's uploaded wallpaper is preserved in settings and auto-restores on legacy/custom themes!) */
+html[data-theme-craft="1"] #themeBgLayer {
+  opacity: 0 !important;
+  visibility: hidden !important;
+}
+
+/* Harmonize native range sliders & checkboxes with each Craft theme's accent */
+html[data-theme-craft="1"] input[type="range"],
+html[data-theme-craft="1"] input[type="checkbox"] {
+  accent-color: var(--accent);
+}
+
+/* Replace gacha neon rainbow borders with restrained collector accents on Craft themes (legacy themes untouched!) */
+html[data-theme-craft="1"].gc-fx-holo .game-card,
+html[data-theme-craft="1"].gc-fx-holo .hof-slot {
+  transform-style: flat;
+}
+html[data-theme-craft="1"].gc-fx-holo .game-card::after,
+html[data-theme-craft="1"].gc-fx-holo .hof-slot.filled::after {
+  display: none;
+}
+html[data-theme-craft="1"].gc-fx-holo .game-card.card-ur {
+  border-color: rgba(var(--accent-rgb), 0.52) !important;
+  box-shadow: var(--shadow);
+}
+html[data-theme-craft="1"].gc-fx-holo .game-card.card-ssr {
+  border-color: rgba(var(--gold-rgb, var(--accent-rgb)), 0.34) !important;
+  box-shadow: var(--shadow);
+}
+html[data-theme-craft="1"].gc-fx-holo .game-card.card-sr {
+  border-color: var(--border-strong) !important;
+  box-shadow: var(--shadow);
+}
+html[data-theme="curator-archive"].gc-fx-holo .game-card.card-ur {
+  border-color: rgba(216, 169, 98, 0.56) !important;
+}
+html[data-theme="editorial-print"].gc-fx-holo .game-card.card-ur {
+  border-color: rgba(199, 59, 39, 0.58) !important;
+}
+html[data-theme="tactile-hardware"].gc-fx-holo .game-card.card-ur {
+  border-color: rgba(229, 77, 26, 0.55) !important;
+}
+html[data-theme="ambient-console"].gc-fx-holo .game-card.card-ur {
+  border-color: rgba(240, 201, 110, 0.42) !important;
+}
+html[data-theme="retro-bios"].gc-fx-holo .game-card.card-ur {
+  border-color: rgba(242, 183, 73, 0.65) !important;
+}
+
+/* ============================================================================
+   1. 深夜藏书阁 (curator-archive)
+      Warm Charcoal Walnut + Brushed Brass + Subtle 35mm Grain + Cover Spotlight
+   ============================================================================ */
+html[data-theme="curator-archive"] {
+  --bg: #12100e;
+  --bg-elev: #1a1714;
+  --bg-card: #181512;
+  --bg-card-2: #211d19;
+  --sidebar-bg: #0f0d0b;
+  --bg-grad:
+    radial-gradient(ellipse 74% 46% at 54% -6%, rgba(216, 169, 98, 0.11) 0%, rgba(18, 16, 14, 0) 68%),
+    linear-gradient(180deg, #15120f 0%, #110f0d 100%);
+  --accent: #d8a962;
+  --accent-dim: #b48540;
+  --accent-rgb: 216, 169, 98;
+  --accent-ink: #161108;
+  --cyan: #8ab4a6;
+  --cyan-rgb: 138, 180, 166;
+  --gold: #e6be78;
+  --rose: #d97a6c;
+  --danger: #df6458;
+  --text: #f0e9df;
+  --text-muted: #a69c8e;
+  --text-dim: #736a5e;
+  --border: rgba(235, 220, 198, 0.105);
+  --border-strong: rgba(216, 169, 98, 0.42);
+  --shadow: 0 14px 36px rgba(0, 0, 0, 0.48);
+  --bg-inset: rgba(8, 7, 5, 0.52);
+}
+
+/* Micro film-grain texture on darkroom backdrop (zero GPU cost SVG data URI) */
+html[data-theme="curator-archive"] body::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0.032;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='1'/%3E%3C/svg%3E");
+}
+
+html[data-theme="curator-archive"] .panel,
+html[data-theme="curator-archive"] .kpi-card,
+html[data-theme="curator-archive"] .game-hero,
+html[data-theme="curator-archive"] .modal {
+  border-radius: 9px;
+  box-shadow: inset 0 1px 0 rgba(255, 244, 224, 0.055), 0 12px 30px rgba(0, 0, 0, 0.36);
+}
+
+html[data-theme="curator-archive"] .game-card,
+html[data-theme="curator-archive"] .game-group-card,
+html[data-theme="curator-archive"] .session-card,
+html[data-theme="curator-archive"] .review-card {
+  border-radius: 8px;
+  background: #171411;
+  border-color: rgba(235, 220, 198, 0.09);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
+}
+
+html[data-theme="curator-archive"] .game-card:hover,
+html[data-theme="curator-archive"] .game-group-card:hover {
+  border-color: rgba(216, 169, 98, 0.42);
+  box-shadow: 0 14px 30px rgba(0, 0, 0, 0.52), 0 0 0 1px rgba(216, 169, 98, 0.15);
+}
+
+html[data-theme="curator-archive"] .brand-title,
+html[data-theme="curator-archive"] .panel h3,
+html[data-theme="curator-archive"] .game-hero h2,
+html[data-theme="curator-archive"] .modal-head h3,
+html[data-theme="curator-archive"] .strip-title {
+  font-family: var(--gc-serif);
+  letter-spacing: 0.025em;
+}
+
+html[data-theme="curator-archive"] .kpi-val {
+  font-family: var(--gc-serif);
+  color: #f6efe4;
+}
+
+html[data-theme="curator-archive"] .nav-item.active {
+  background: rgba(216, 169, 98, 0.12);
+  border-left: 2.5px solid var(--accent);
+  border-radius: 4px 8px 8px 4px;
+}
+
+/* Subtle museum cover-extracted overhead spotlight on Game Detail */
+html[data-theme="curator-archive"] #view-game-detail .game-hero {
+  background:
+    radial-gradient(ellipse 68% 95% at 14% 20%, rgba(var(--gc-ambient-rgb), 0.18) 0%, rgba(24, 21, 18, 0) 64%),
+    linear-gradient(180deg, #1b1713 0%, #161310 100%);
+  border-color: rgba(var(--gc-ambient-rgb), 0.26);
+  transition: border-color 0.45s ease;
+}
+
+html[data-theme="curator-archive"] .game-hero-cover img {
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 240, 214, 0.14);
+}
+
+/* ============================================================================
+   2. 电玩纸本图鉴 (editorial-print)
+      Archival Uncoated Ivory Paper + Deep Ink + Vermilion Press Stamp + 2px Rules
+   ============================================================================ */
+html[data-theme="editorial-print"] {
+  --bg: #f4efe6;
+  --bg-elev: #fbf8f1;
+  --bg-card: #fbf8f1;
+  --bg-card-2: #ede7da;
+  --sidebar-bg: #eee8db;
+  --bg-grad: linear-gradient(180deg, #f6f1e8 0%, #f1ebe0 100%);
+  --accent: #c73b27;
+  --accent-dim: #9e2b1b;
+  --accent-rgb: 199, 59, 39;
+  --accent-ink: #fcfaf4;
+  --cyan: #1f4fb8;
+  --cyan-rgb: 31, 79, 184;
+  --gold: #9a620b;
+  --rose: #c73b27;
+  --danger: #c73b27;
+  --text: #171614;
+  --text-muted: #565148;
+  --text-dim: #7d766b;
+  --border: rgba(23, 22, 20, 0.17);
+  --border-strong: rgba(23, 22, 20, 0.56);
+  --shadow: 3px 3px 0 rgba(23, 22, 20, 0.08);
+  --bg-inset: rgba(23, 22, 20, 0.045);
+}
+
+/* Subtle tactile uncoated paper grain */
+html[data-theme="editorial-print"] body::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0.028;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='p'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.75' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23p)'/%3E%3C/svg%3E");
+}
+
+/* Crisp editorial sharp geometry (2-3px) + solid printing ink rules */
+html[data-theme="editorial-print"] .panel,
+html[data-theme="editorial-print"] .live-bar,
+html[data-theme="editorial-print"] .kpi-card,
+html[data-theme="editorial-print"] .game-card,
+html[data-theme="editorial-print"] .game-group-card,
+html[data-theme="editorial-print"] .session-card,
+html[data-theme="editorial-print"] .review-card,
+html[data-theme="editorial-print"] .game-hero,
+html[data-theme="editorial-print"] .modal,
+html[data-theme="editorial-print"] .task-dock,
+html[data-theme="editorial-print"] .rt-src {
+  border-radius: 3px;
+  background: #fbf8f1;
+  border: 1.5px solid rgba(23, 22, 20, 0.18);
+  box-shadow: 3px 3px 0 rgba(23, 22, 20, 0.075);
+}
+
+html[data-theme="editorial-print"] .game-card:hover,
+html[data-theme="editorial-print"] .game-group-card:hover {
+  border-color: #171614;
+  box-shadow: 4px 4px 0 rgba(199, 59, 39, 0.24);
+  transform: translateY(-2px);
+}
+
+html[data-theme="editorial-print"] .sidebar {
+  border-right: 1.5px solid rgba(23, 22, 20, 0.22);
+  background: #eee8db;
+}
+
+html[data-theme="editorial-print"] .nav-item {
+  border-radius: 2px;
+  font-weight: 600;
+}
+
+html[data-theme="editorial-print"] .nav-item.active {
+  background: #fbf8f1;
+  color: #171614;
+  border: 1.5px solid rgba(23, 22, 20, 0.28);
+  border-left: 4px solid var(--accent);
+  box-shadow: 2px 2px 0 rgba(23, 22, 20, 0.08);
+}
+
+html[data-theme="editorial-print"] .btn,
+html[data-theme="editorial-print"] .input,
+html[data-theme="editorial-print"] select.input,
+html[data-theme="editorial-print"] .ps-trigger,
+html[data-theme="editorial-print"] .gc-sort-dir,
+html[data-theme="editorial-print"] .gc-filter-reset,
+html[data-theme="editorial-print"] .badge,
+html[data-theme="editorial-print"] .pf-tag-pill {
+  border-radius: 2px;
+}
+
+html[data-theme="editorial-print"] .btn-accent,
+html[data-theme="editorial-print"] .seg-btn.active,
+html[data-theme="editorial-print"] .pill.active {
+  background: #c73b27;
+  color: #fcfaf4;
+  border: 1.5px solid #962617;
+  box-shadow: 2px 2px 0 rgba(23, 22, 20, 0.18);
+}
+html[data-theme="editorial-print"] .btn-accent:hover {
+  background: #b0311f;
+}
+
+html[data-theme="editorial-print"] .btn-outline,
+html[data-theme="editorial-print"] .btn-ghost,
+html[data-theme="editorial-print"] .seg-btn,
+html[data-theme="editorial-print"] .pill {
+  background: #fbf8f1;
+  border: 1.5px solid rgba(23, 22, 20, 0.24);
+  color: #171614;
+}
+html[data-theme="editorial-print"] .btn-outline:hover,
+html[data-theme="editorial-print"] .btn-ghost:hover {
+  background: #f3eae0;
+  border-color: #c73b27;
+  color: #c73b27;
+}
+html[data-theme="editorial-print"] .input,
+html[data-theme="editorial-print"] select.input,
+html[data-theme="editorial-print"] textarea.input {
+  background: #fffdf8;
+  border: 1.5px solid rgba(23, 22, 20, 0.24);
+}
+
+html[data-theme="editorial-print"] .brand-title,
+html[data-theme="editorial-print"] .panel h3,
+html[data-theme="editorial-print"] .game-hero h2,
+html[data-theme="editorial-print"] .modal-head h3,
+html[data-theme="editorial-print"] .strip-title {
+  font-family: var(--gc-serif);
+  font-weight: 800;
+  color: #141311;
+  letter-spacing: 0.015em;
+}
+
+html[data-theme="editorial-print"] .kpi-val {
+  font-family: var(--gc-mono);
+  font-weight: 800;
+  color: #141311;
+}
+
+/* Stamped editorial magazine seal look for UR~D rarity chips */
+html[data-theme="editorial-print"] .rt-chip {
+  border-radius: 2px;
+  font-family: var(--gc-mono);
+  letter-spacing: 0.04em;
+  transform: rotate(-1.5deg);
+  box-shadow: 1.5px 1.5px 0 rgba(23, 22, 20, 0.18);
+}
+
+html[data-theme="editorial-print"] .rt-score {
+  border-radius: 3px;
+  border: 2px solid #171614;
+  box-shadow: 3px 3px 0 rgba(23, 22, 20, 0.15);
+}
+
+html[data-theme="editorial-print"] .gc-sort-pop,
+html[data-theme="editorial-print"] .ps-menu {
+  border-radius: 3px;
+  background: #fbf8f1;
+  border: 1.5px solid rgba(23, 22, 20, 0.34);
+  box-shadow: 4px 4px 0 rgba(23, 22, 20, 0.14);
+}
+
+html[data-theme="editorial-print"] .badge-green {
+  background: rgba(31, 118, 72, 0.11);
+  color: #195e3a;
+  border-color: rgba(31, 118, 72, 0.36);
+}
+html[data-theme="editorial-print"] .badge-cyan {
+  background: rgba(31, 79, 184, 0.10);
+  color: #1b439c;
+  border-color: rgba(31, 79, 184, 0.34);
+}
+html[data-theme="editorial-print"] .badge-gold {
+  background: rgba(154, 98, 11, 0.11);
+  color: #7d4e06;
+  border-color: rgba(154, 98, 11, 0.36);
+}
+html[data-theme="editorial-print"] #thPreviewBadge {
+  background: rgba(199, 59, 39, 0.10);
+  color: #9e2b1b;
+  border-color: rgba(199, 59, 39, 0.42);
+}
+html[data-theme="editorial-print"] .theme-swatch-card,
+html[data-theme="editorial-print"] .theme-legacy-drawer,
+html[data-theme="editorial-print"] .interval-box,
+html[data-theme="editorial-print"] .theme-craft-chip,
+html[data-theme="editorial-print"] .theme-legacy-count {
+  border-radius: 2px;
+}
+html[data-theme="editorial-print"] .theme-swatch-card {
+  background: #fbf8f1;
+  border-width: 1.5px;
+}
+html[data-theme="editorial-print"] .theme-swatch-card.active {
+  border-color: #c73b27;
+  box-shadow: 3px 3px 0 rgba(199, 59, 39, 0.22);
+}
+html[data-theme="editorial-print"] .sidebar-fun-btn,
+html[data-theme="editorial-print"] .sidebar-theme-btn {
+  border-radius: 2px;
+  background: #fbf8f1;
+  color: #171614;
+  border: 1.5px solid rgba(23, 22, 20, 0.24);
+  box-shadow: 2px 2px 0 rgba(23, 22, 20, 0.08);
+}
+html[data-theme="editorial-print"] .sidebar-fun-btn:hover,
+html[data-theme="editorial-print"] .sidebar-theme-btn:hover {
+  background: #f5ece2;
+  border-color: #c73b27;
+  color: #c73b27;
+}
+
+/* ============================================================================
+   3. 工业掌机 · 钛灰 (tactile-hardware)
+      Teenage Engineering / Analogue / PS1 Matte Warm Gray + Physical Keycaps
+   ============================================================================ */
+html[data-theme="tactile-hardware"] {
+  --bg: #e3e1db;
+  --bg-elev: #eeece7;
+  --bg-card: #eae8e2;
+  --bg-card-2: #dcdad3;
+  --sidebar-bg: #d9d7d0;
+  --bg-grad: linear-gradient(180deg, #e7e5df 0%, #dedcd5 100%);
+  --accent: #e54d1a;
+  --accent-dim: #bf3c10;
+  --accent-rgb: 229, 77, 26;
+  --accent-ink: #ffffff;
+  --cyan: #167a69;
+  --cyan-rgb: 22, 122, 105;
+  --gold: #ad720a;
+  --rose: #d93f32;
+  --danger: #d63228;
+  --text: #1b1d20;
+  --text-muted: #52565e;
+  --text-dim: #767b84;
+  --border: rgba(27, 29, 32, 0.15);
+  --border-strong: rgba(27, 29, 32, 0.38);
+  --shadow: 0 2px 0 rgba(27, 29, 32, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.72);
+  --bg-inset: #d4d2cb;
+}
+
+/* Precision-molded matte ABS hardware housing */
+html[data-theme="tactile-hardware"] .panel,
+html[data-theme="tactile-hardware"] .kpi-card,
+html[data-theme="tactile-hardware"] .game-hero,
+html[data-theme="tactile-hardware"] .modal,
+html[data-theme="tactile-hardware"] .task-dock {
+  border-radius: 6px;
+  background: #eeece7;
+  border: 1px solid rgba(27, 29, 32, 0.18);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85), 0 2px 6px rgba(27, 29, 32, 0.08);
+}
+
+html[data-theme="tactile-hardware"] .game-card,
+html[data-theme="tactile-hardware"] .game-group-card,
+html[data-theme="tactile-hardware"] .session-card,
+html[data-theme="tactile-hardware"] .review-card {
+  border-radius: 6px;
+  background: #f1efe9;
+  border: 1px solid rgba(27, 29, 32, 0.16);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85), 0 2px 0 rgba(27, 29, 32, 0.11);
+}
+
+html[data-theme="tactile-hardware"] .game-card:hover,
+html[data-theme="tactile-hardware"] .game-group-card:hover {
+  border-color: var(--accent);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 4px 0 rgba(229, 77, 26, 0.25);
+}
+
+html[data-theme="tactile-hardware"] .sidebar {
+  background: #d9d7d0;
+  border-right: 1px solid rgba(27, 29, 32, 0.18);
+  box-shadow: inset -1px 0 0 rgba(255, 255, 255, 0.5);
+}
+
+/* Physical tactile keycap buttons with real press travel! */
+html[data-theme="tactile-hardware"] .btn:not(.btn-danger),
+html[data-theme="tactile-hardware"] .btn-ghost,
+html[data-theme="tactile-hardware"] .btn-outline,
+html[data-theme="tactile-hardware"] .seg-btn,
+html[data-theme="tactile-hardware"] .ps-trigger,
+html[data-theme="tactile-hardware"] .gc-sort-dir,
+html[data-theme="tactile-hardware"] .gc-filter-reset {
+  border-radius: 5px;
+  border: 1px solid rgba(27, 29, 32, 0.22);
+  background: linear-gradient(180deg, #f5f4f0 0%, #e5e3dc 100%);
+  color: #1b1d20;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 2px 0 rgba(27, 29, 32, 0.18);
+  transition: transform 0.07s ease, box-shadow 0.07s ease, border-color 0.14s ease;
+}
+
+html[data-theme="tactile-hardware"] .btn:active,
+html[data-theme="tactile-hardware"] .btn-ghost:active,
+html[data-theme="tactile-hardware"] .btn-outline:active,
+html[data-theme="tactile-hardware"] .ps-trigger:active,
+html[data-theme="tactile-hardware"] .gc-sort-dir:active {
+  transform: translateY(1.5px);
+  box-shadow: inset 0 1px 2px rgba(27, 29, 32, 0.16), 0 0 0 rgba(27, 29, 32, 0);
+}
+
+html[data-theme="tactile-hardware"] .btn-accent,
+html[data-theme="tactile-hardware"] .seg-btn.active {
+  background: linear-gradient(180deg, #f05a28 0%, #d94312 100%);
+  color: #ffffff;
+  border-color: #a9320a;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.32), 0 2px 0 #8d2908;
+}
+html[data-theme="tactile-hardware"] .btn-accent:active {
+  transform: translateY(1.5px);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.28), 0 0 0 #8d2908;
+}
+
+/* Recessed LCD input wells */
+html[data-theme="tactile-hardware"] .input,
+html[data-theme="tactile-hardware"] select.input,
+html[data-theme="tactile-hardware"] textarea.input {
+  border-radius: 5px;
+  background: #f7f6f2;
+  border: 1px solid rgba(27, 29, 32, 0.24);
+  box-shadow: inset 0 1.5px 3px rgba(27, 29, 32, 0.10);
+}
+
+/* Dark recessed OLED hardware status module for sidebar tracker & live bar */
+html[data-theme="tactile-hardware"] .sidebar-tracker,
+html[data-theme="tactile-hardware"] .live-bar {
+  --text: #eef1ee;
+  --text-muted: #9aa3ad;
+  --text-dim: #7a838e;
+  --border: rgba(255, 255, 255, 0.14);
+  background: #1a1c1f;
+  color: #eef1ee;
+  border: 1px solid #0d0e10;
+  border-radius: 6px;
+  box-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.55), 0 1px 0 rgba(255, 255, 255, 0.72);
+}
+html[data-theme="tactile-hardware"] .sidebar-tracker .tracker-mode-switch {
+  background: #111316;
+  border-color: rgba(255, 255, 255, 0.14);
+}
+html[data-theme="tactile-hardware"] .sidebar-tracker .tracker-mode-switch button {
+  color: #9aa3ad;
+}
+html[data-theme="tactile-hardware"] .sidebar-tracker .tracker-mode-switch button.active {
+  background: #e54d1a;
+  color: #ffffff;
+}
+html[data-theme="tactile-hardware"] .sidebar-tracker .btn-ghost,
+html[data-theme="tactile-hardware"] .sidebar-tracker .btn-outline,
+html[data-theme="tactile-hardware"] .live-bar .btn-ghost,
+html[data-theme="tactile-hardware"] .live-bar .btn-outline {
+  background: linear-gradient(180deg, #2d3137 0%, #22252a 100%);
+  color: #f0f2f4;
+  border-color: #3d424a;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 2px 0 #0e1012;
+}
+html[data-theme="tactile-hardware"] .sidebar-tracker .btn-ghost:hover,
+html[data-theme="tactile-hardware"] .sidebar-tracker .btn-outline:hover,
+html[data-theme="tactile-hardware"] .live-bar .btn-ghost:hover,
+html[data-theme="tactile-hardware"] .live-bar .btn-outline:hover {
+  border-color: #e54d1a;
+  color: #ffffff;
+}
+
+html[data-theme="tactile-hardware"] .nav-item {
+  border-radius: 5px;
+}
+html[data-theme="tactile-hardware"] .nav-item.active {
+  background: #1b1d20;
+  color: #f4f2ec;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.35);
+}
+
+html[data-theme="tactile-hardware"] .kpi-val,
+html[data-theme="tactile-hardware"] .rt-score b,
+html[data-theme="tactile-hardware"] .brand-title {
+  font-family: var(--gc-mono);
+  letter-spacing: -0.02em;
+}
+
+html[data-theme="tactile-hardware"] .badge-green {
+  background: rgba(22, 122, 105, 0.13);
+  color: #0f5c4e;
+  border-color: rgba(22, 122, 105, 0.38);
+}
+html[data-theme="tactile-hardware"] .badge-cyan {
+  background: rgba(27, 29, 32, 0.08);
+  color: #25282d;
+  border-color: rgba(27, 29, 32, 0.24);
+}
+html[data-theme="tactile-hardware"] .ps-trigger.is-filtered {
+  border-color: var(--accent);
+}
+html[data-theme="tactile-hardware"] .badge-gold {
+  background: rgba(229, 77, 26, 0.12);
+  color: #ad340b;
+  border-color: rgba(229, 77, 26, 0.36);
+}
+html[data-theme="tactile-hardware"] #thPreviewBadge {
+  background: #1a1c1f;
+  color: #eef1ee;
+  border-color: #0d0e10;
+  font-family: var(--gc-mono);
+}
+html[data-theme="tactile-hardware"] .theme-swatch-card,
+html[data-theme="tactile-hardware"] .theme-legacy-drawer,
+html[data-theme="tactile-hardware"] .interval-box {
+  border-radius: 6px;
+}
+html[data-theme="tactile-hardware"] .theme-craft-chip,
+html[data-theme="tactile-hardware"] .theme-legacy-count {
+  border-radius: 4px;
+}
+html[data-theme="tactile-hardware"] .sidebar-fun-btn,
+html[data-theme="tactile-hardware"] .sidebar-theme-btn {
+  border-radius: 5px;
+  background: linear-gradient(180deg, #f5f4f0 0%, #e5e3dc 100%);
+  color: #1b1d20;
+  border: 1px solid rgba(27, 29, 32, 0.22);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 2px 0 rgba(27, 29, 32, 0.16);
+}
+html[data-theme="tactile-hardware"] .sidebar-fun-btn:hover,
+html[data-theme="tactile-hardware"] .sidebar-theme-btn:hover {
+  border-color: #e54d1a;
+  color: #bf3c10;
+}
+html[data-theme="tactile-hardware"] .sidebar-fun-btn:active,
+html[data-theme="tactile-hardware"] .sidebar-theme-btn:active {
+  transform: translateY(1.5px);
+  box-shadow: inset 0 1px 2px rgba(27, 29, 32, 0.16);
+}
+
+/* ============================================================================
+   4. 主机原生 · 封面即主题 (ambient-console)
+      PS5 / Switch 2 Obsidian Minimal + Live Full-Bleed Dynamic Cover Atmosphere
+   ============================================================================ */
+html[data-theme="ambient-console"] {
+  --bg: #090a0d;
+  --bg-elev: #12141a;
+  --bg-card: #101217;
+  --bg-card-2: #171a21;
+  --sidebar-bg: #0b0d11;
+  --bg-grad:
+    radial-gradient(ellipse 80% 52% at 50% -10%, rgba(var(--gc-ambient-rgb), 0.20) 0%, rgba(9, 10, 13, 0) 68%),
+    linear-gradient(180deg, #0c0e13 0%, #08090c 100%);
+  --accent: #e5ebf5;
+  --accent-dim: #b4c0d4;
+  --accent-rgb: 229, 235, 245;
+  --accent-ink: #090b10;
+  --cyan: #6cb4ff;
+  --cyan-rgb: 108, 180, 255;
+  --gold: #f0c96e;
+  --rose: #f2748b;
+  --danger: #f05d67;
+  --text: #f5f7fb;
+  --text-muted: #98a2b3;
+  --text-dim: #636d7e;
+  --border: rgba(255, 255, 255, 0.075);
+  --border-strong: rgba(255, 255, 255, 0.22);
+  --shadow: 0 18px 46px rgba(0, 0, 0, 0.56);
+  --bg-inset: rgba(255, 255, 255, 0.04);
+}
+
+/* Invisible-chrome calm surfaces that hand 100% of the spotlight to game artwork */
+html[data-theme="ambient-console"] .sidebar {
+  background: rgba(11, 13, 17, 0.94);
+  border-right: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+html[data-theme="ambient-console"] .panel,
+html[data-theme="ambient-console"] .kpi-card {
+  background: #101218;
+  border-color: rgba(255, 255, 255, 0.065);
+  border-radius: 12px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+}
+
+html[data-theme="ambient-console"] .game-card,
+html[data-theme="ambient-console"] .game-group-card {
+  background: #0f1116;
+  border: 1px solid rgba(255, 255, 255, 0.055);
+  border-radius: 10px;
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.2s ease, box-shadow 0.24s ease;
+}
+
+html[data-theme="ambient-console"] .game-card:hover,
+html[data-theme="ambient-console"] .game-group-card:hover {
+  transform: translateY(-4px) scale(1.012);
+  border-color: rgba(255, 255, 255, 0.28);
+  box-shadow: 0 22px 44px rgba(0, 0, 0, 0.68), 0 0 0 1px rgba(255, 255, 255, 0.14);
+}
+
+/* Preserve merge-selection highlight across all Craft themes */
+html[data-theme-craft="1"] .game-card.merge-selected,
+html[data-theme-craft="1"] .game-group-card.merge-selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1.5px rgba(var(--accent-rgb), 0.55);
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg-card));
+}
+
+/* PS5-style full-bleed cover-extracted atmospheric bloom across top of viewport & Hero on Game Detail */
+html[data-theme="ambient-console"] body::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: -2;
+  opacity: 0;
+  background:
+    radial-gradient(ellipse 76% 52% at 28% 8%, rgba(var(--gc-ambient-rgb), 0.30) 0%, rgba(var(--gc-ambient-rgb), 0.10) 42%, rgba(9, 10, 13, 0) 76%);
+  transition: opacity 0.45s ease;
+}
+html[data-theme="ambient-console"].gc-has-ambient body::after {
+  opacity: 1;
+}
+
+html[data-theme="ambient-console"] #view-game-detail .game-hero {
+  background:
+    radial-gradient(ellipse 88% 120% at 10% 18%, rgba(var(--gc-ambient-rgb), 0.44) 0%, rgba(var(--gc-ambient-rgb), 0.16) 44%, rgba(16, 18, 24, 0) 78%),
+    linear-gradient(135deg, rgba(var(--gc-ambient-rgb), 0.14) 0%, #101218 62%);
+  border: 1px solid rgba(var(--gc-ambient-rgb), 0.46);
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(var(--gc-ambient-rgb), 0.35);
+  transition: border-color 0.45s ease, background 0.45s ease, box-shadow 0.45s ease;
+}
+
+html[data-theme="ambient-console"] #view-game-detail .game-hero-cover img {
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.72), 0 0 38px rgba(var(--gc-ambient-rgb), 0.42);
+}
+
+html[data-theme="ambient-console"] #view-game-detail .gc-game-desc-box {
+  border-left-color: rgb(var(--gc-ambient-rgb)) !important;
+}
+
+html[data-theme="ambient-console"] input[type="range"],
+html[data-theme="ambient-console"] input[type="checkbox"] {
+  accent-color: #6cb4ff;
+}
+
+html[data-theme="ambient-console"] .nav-item.active {
+  background: rgba(255, 255, 255, 0.09);
+  color: #ffffff;
+}
+
+/* ============================================================================
+   5. 黄金年代 · 记忆卡档案机 (retro-bios)
+      CRT Phosphor Slate + Mint/Amber Readouts + Double-Ruled Pixel-Crisp Frames
+   ============================================================================ */
+html[data-theme="retro-bios"] {
+  --bg: #0a1113;
+  --bg-elev: #101b1f;
+  --bg-card: #0e181b;
+  --bg-card-2: #152328;
+  --sidebar-bg: #080e10;
+  --bg-grad:
+    radial-gradient(ellipse 75% 55% at 50% 0%, rgba(78, 226, 166, 0.085) 0%, rgba(10, 17, 19, 0) 70%),
+    linear-gradient(180deg, #0c1417 0%, #080e10 100%);
+  --accent: #4ee2a6;
+  --accent-dim: #2fb882;
+  --accent-rgb: 78, 226, 166;
+  --accent-ink: #06140f;
+  --cyan: #f2b749;
+  --cyan-rgb: 242, 183, 73;
+  --gold: #f2b749;
+  --rose: #f06565;
+  --danger: #f05d5e;
+  --text: #dff0eb;
+  --text-muted: #82a39b;
+  --text-dim: #527069;
+  --border: rgba(78, 226, 166, 0.22);
+  --border-strong: rgba(78, 226, 166, 0.56);
+  --shadow: 0 0 0 1px rgba(78, 226, 166, 0.08), 0 12px 30px rgba(0, 0, 0, 0.52);
+  --bg-inset: rgba(4, 9, 11, 0.65);
+}
+
+/* Ultra-subtle static CRT monitor scanline sheen (pointer-events: none, crisp & eye-safe) */
+html[data-theme="retro-bios"] body::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0.055;
+  background-image: repeating-linear-gradient(
+    0deg,
+    rgba(255, 255, 255, 0) 0px,
+    rgba(255, 255, 255, 0) 2px,
+    rgba(0, 0, 0, 0.9) 2px,
+    rgba(0, 0, 0, 0.9) 3px
+  );
+}
+
+/* Pixel-crisp 2px BIOS frames with double-line inner groove */
+html[data-theme="retro-bios"] .panel,
+html[data-theme="retro-bios"] .live-bar,
+html[data-theme="retro-bios"] .kpi-card,
+html[data-theme="retro-bios"] .game-card,
+html[data-theme="retro-bios"] .game-group-card,
+html[data-theme="retro-bios"] .session-card,
+html[data-theme="retro-bios"] .review-card,
+html[data-theme="retro-bios"] .game-hero,
+html[data-theme="retro-bios"] .modal,
+html[data-theme="retro-bios"] .task-dock,
+html[data-theme="retro-bios"] .rt-src {
+  border-radius: 2px;
+  border: 1px solid rgba(78, 226, 166, 0.26);
+  box-shadow: inset 0 0 0 2px rgba(10, 17, 19, 0.8), inset 0 0 0 3px rgba(78, 226, 166, 0.08);
+}
+
+html[data-theme="retro-bios"] .game-card:hover,
+html[data-theme="retro-bios"] .game-group-card:hover {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent), 0 10px 24px rgba(0, 0, 0, 0.55);
+}
+
+html[data-theme="retro-bios"] .btn,
+html[data-theme="retro-bios"] .input,
+html[data-theme="retro-bios"] select.input,
+html[data-theme="retro-bios"] .ps-trigger,
+html[data-theme="retro-bios"] .gc-sort-dir,
+html[data-theme="retro-bios"] .gc-filter-reset,
+html[data-theme="retro-bios"] .badge,
+html[data-theme="retro-bios"] .pf-tag-pill,
+html[data-theme="retro-bios"] .rt-chip,
+html[data-theme="retro-bios"] .rt-score {
+  border-radius: 2px;
+}
+
+html[data-theme="retro-bios"] .brand-title,
+html[data-theme="retro-bios"] .panel h3,
+html[data-theme="retro-bios"] .kpi-val,
+html[data-theme="retro-bios"] .rt-score b,
+html[data-theme="retro-bios"] .rt-chip,
+html[data-theme="retro-bios"] .nav-item {
+  font-family: var(--gc-mono);
+}
+
+html[data-theme="retro-bios"] .nav-item.active {
+  background: rgba(78, 226, 166, 0.14);
+  color: #4ee2a6;
+  border: 1px solid rgba(78, 226, 166, 0.5);
+}
+html[data-theme="retro-bios"] .theme-swatch-card,
+html[data-theme="retro-bios"] .theme-legacy-drawer,
+html[data-theme="retro-bios"] .interval-box,
+html[data-theme="retro-bios"] .theme-craft-chip,
+html[data-theme="retro-bios"] .theme-legacy-count {
+  border-radius: 2px;
+}
+
+/* ============================================================================
+   6. Theme Studio Modal: Craft Wireframe Swatches + Legacy Collapsible Group
+   ============================================================================ */
+.theme-craft-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 11px;
+  margin-bottom: 12px;
+}
+@media (max-width: 720px) {
+  .theme-craft-grid { grid-template-columns: 1fr; }
+}
+
+.theme-swatch-card.is-craft {
+  padding: 10px;
+}
+.theme-swatch-card.is-craft-hero {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: 220px 1fr;
+  align-items: center;
+  gap: 14px;
+  padding: 11px 13px;
+}
+@media (max-width: 720px) {
+  .theme-swatch-card.is-craft-hero {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+}
+.theme-craft-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.theme-craft-name-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.theme-craft-chip {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 99px;
+  background: rgba(var(--accent-rgb), 0.13);
+  color: var(--accent);
+  border: 1px solid rgba(var(--accent-rgb), 0.28);
+  white-space: nowrap;
+}
+.theme-legacy-count {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 99px;
+  background: var(--bg-card-2);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.theme-craft-preview {
+  height: 82px;
+  border-radius: 7px;
+  position: relative;
+  overflow: hidden;
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  border: 1px solid rgba(127, 127, 127, 0.25);
+}
+.theme-craft-preview.is-sharp { border-radius: 2px; }
+.theme-craft-preview.is-hardware { border-radius: 5px; }
+
+.tcp-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.tcp-pill {
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  padding: 2px 6px;
+  border-radius: 3px;
+  font-family: "JetBrains Mono", Consolas, monospace;
+}
+.tcp-tag {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 99px;
+}
+.tcp-mock {
+  display: grid;
+  grid-template-columns: 28px 1fr 22px;
+  align-items: end;
+  gap: 7px;
+}
+.tcp-cover {
+  height: 36px;
+  border-radius: 3px;
+}
+.tcp-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-bottom: 2px;
+}
+.tcp-line {
+  height: 5px;
+  border-radius: 2px;
+}
+.tcp-line.short { width: 62%; opacity: 0.55; }
+.tcp-stamp {
+  width: 22px;
+  height: 22px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 9px;
+  font-weight: 900;
+  font-family: "JetBrains Mono", Consolas, monospace;
+  border-radius: 3px;
+}
+
+/* Collapsible Legacy Themes Drawer inside Theme Studio */
+.theme-legacy-drawer {
+  margin-top: 8px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-inset, rgba(127, 127, 127, 0.05));
+  padding: 9px 12px;
+}
+.theme-legacy-drawer > summary {
+  list-style: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-muted);
+  user-select: none;
+}
+.theme-legacy-drawer > summary::-webkit-details-marker {
+  display: none;
+}
+.theme-legacy-chev {
+  display: inline-block;
+  font-size: 11px;
+  margin-right: 4px;
+  transition: transform 0.16s ease;
+}
+.theme-legacy-drawer[open] .theme-legacy-chev {
+  transform: rotate(90deg);
+}
+.theme-legacy-body {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}

@@ -4982,8 +4982,8 @@ html[data-theme="botanical-journal"] .rt-src {
   background: rgba(252, 250, 243, 0.90);
   border-color: rgba(59, 122, 87, 0.22);
 }
-html[data-theme="botanical-journal"] .so-opt,
-html[data-theme="botanical-journal"] .so-stats > div {
+html[data-theme="botanical-journal"] .so-card,
+html[data-theme="botanical-journal"] .so-summary-bar {
   background: rgba(59, 122, 87, 0.065);
   border-color: rgba(59, 122, 87, 0.20);
 }
@@ -5063,4 +5063,48 @@ html[data-theme-mode="light"] .gc-vp-settings-box {
 html[data-theme="botanical-journal"] .gc-vp-settings-box {
   background: rgba(252, 250, 243, 0.88);
   border-color: rgba(59, 122, 87, 0.22);
+}
+
+/* Game Detail: Full Official Store Introduction */
+.gc-official-details > summary {
+  list-style: none;
+}
+.gc-official-details > summary::-webkit-details-marker {
+  display: none;
+}
+.gc-official-summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-muted);
+  user-select: none;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.gc-official-caret {
+  display: inline-block;
+  font-size: 11px;
+  transition: transform 0.16s ease;
+}
+.gc-official-details[open] .gc-official-caret {
+  transform: rotate(90deg);
+}
+.gc-official-len {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-dim, var(--text-muted));
+  margin-left: 2px;
+}
+.gc-official-details[open] .gc-official-expand-hint {
+  display: none;
+}
+.gc-official-body {
+  margin-top: 7px;
+  white-space: pre-line;
+  font-size: 12.8px;
+  line-height: 1.75;
+  color: var(--text-secondary, var(--text));
+  word-break: break-word;
 }

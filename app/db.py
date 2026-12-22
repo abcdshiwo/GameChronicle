@@ -877,8 +877,17 @@ def get_steam_appid_names() -> dict[str, str]:
 def list_game_identities() -> list[dict[str, Any]]:
     """Lightweight projection of game identity columns for fast library scan deduplication."""
     with get_db() as conn:
-        rows = conn.execute("SELECT id, name, en_name, steam_appid, external_id FROM games").fetchall()
-    return [dict(r) for r in rows]
+        rows = conn.execute("SELECT id, name, en_name, aliases, install_dir, steam_appid, external_id FROM games").fetchall()
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        d = dict(r)
+        try:
+            als = json.loads(d.get("aliases") or "[]")
+            d["aliases"] = als if isinstance(als, list) else []
+        except Exception:
+            d["aliases"] = []
+        out.append(d)
+    return out
 
 
 def find_game_id_by_name(name: str) -> int | None:
@@ -891,40 +900,136 @@ def find_game_id_by_name(name: str) -> int | None:
 
 
 def get_smart_organize_stats() -> dict[str, Any]:
-    """Compute library organization statistics in a single lightweight SQL scan (honoring hide_demo_games)."""
+    """Compute library organization statistics & per-option missing counts in a single fast SQL scan."""
+    from datetime import datetime
+    import time as _time
     from app.config import is_demo_or_trial_game
+    from app import game_launcher, ratings as _rt
 
-    hide_demos = bool(get_all_settings().get("hide_demo_games", True))
+    settings = get_all_settings()
+    hide_demos = bool(settings.get("hide_demo_games", True))
     with get_db() as conn:
-        rows = conn.execute("SELECT name, tag_source, custom_tags, gc_rarity, aliases, description FROM games").fetchall()
+        rows = conn.execute(
+            """
+            SELECT id, name, en_name, platform, sub_platform, release_year,
+                   tag_source, custom_tags, gc_rarity, gc_score_note, rating_updated_at,
+                   aliases, description, steam_appid, launch_cmd, launch_profiles, install_dir
+            FROM games
+            """
+        ).fetchall()
+        r_by_gid: dict[int, list[dict[str, Any]]] = {}
+        for rr in conn.execute("SELECT game_id, source, score100, method, is_manual FROM game_ratings WHERE score100 IS NOT NULL").fetchall():
+            d = dict(rr)
+            d["is_manual"] = bool(d.get("is_manual"))
+            r_by_gid.setdefault(int(d["game_id"]), []).append(d)
+        rom_gids: set[int] = {
+            int(er[0])
+            for er in conn.execute("SELECT DISTINCT game_id FROM game_editions WHERE rom_path IS NOT NULL AND TRIM(rom_path) != ''").fetchall()
+        }
+
+    cutoff = _time.time() - 30 * 86400
     by_src: dict[str, int] = {}
     total = 0
     rated = 0
     aliased = 0
     described = 0
+    miss_ratings_unrated = 0
+    miss_ratings_enrich = 0
+    miss_ratings_stale = 0
+    miss_tags = 0
+    miss_aliases = 0
+    miss_descriptions = 0
+    miss_launch = 0
+    launchable_total = 0
+
     for r in rows:
-        if hide_demos and is_demo_or_trial_game(str(r["name"] or "")):
+        name = str(r["name"] or "")
+        if hide_demos and is_demo_or_trial_game(name):
             continue
+        gid = int(r["id"])
         total += 1
         src = str(r["tag_source"] or "")
-        if not src:
-            ct = str(r["custom_tags"] or "").strip()
-            if ct and ct != "[]":
-                src = "ai"
+        ct_raw = str(r["custom_tags"] or "").strip()
+        if not src and ct_raw and ct_raw != "[]":
+            src = "ai"
         by_src[src or "none"] = by_src.get(src or "none", 0) + 1
+        if src not in ("ai", "manual"):
+            miss_tags += 1
+
         if r["gc_rarity"]:
             rated += 1
-        al = str(r["aliases"] or "").strip()
-        if al and al != "[]":
+        else:
+            miss_ratings_unrated += 1
+
+        al_raw = str(r["aliases"] or "").strip()
+        try:
+            al_list = json.loads(al_raw) if al_raw and al_raw.startswith("[") else []
+        except Exception:
+            al_list = []
+        if al_list:
             aliased += 1
+        else:
+            miss_aliases += 1
+
         if str(r["description"] or "").strip():
             described += 1
+        else:
+            miss_descriptions += 1
+
+        # Exact match with ratings._needs_ai_enrichment + 30d freshness check
+        g_lite = {
+            "id": gid,
+            "name": name,
+            "en_name": r["en_name"] or "",
+            "aliases": al_list,
+            "platform": r["platform"] or "",
+            "sub_platform": r["sub_platform"] or "",
+            "release_year": r["release_year"],
+            "gc_score_note": r["gc_score_note"] or "",
+        }
+        needs_ai, _ = _rt._needs_ai_enrichment(g_lite, ratings_list=r_by_gid.get(gid, []))
+        if needs_ai:
+            miss_ratings_enrich += 1
+
+        ts = str(r["rating_updated_at"] or "")
+        is_fresh = False
+        if ts:
+            try:
+                is_fresh = datetime.strptime(ts[:19], "%Y-%m-%d %H:%M:%S").timestamp() > cutoff
+            except Exception:
+                is_fresh = False
+        if not is_fresh:
+            miss_ratings_stale += 1
+
+        if game_launcher.is_platform_launchable(g_lite):
+            launchable_total += 1
+            lp_raw = str(r["launch_profiles"] or "").strip()
+            has_launch = bool(
+                str(r["launch_cmd"] or "").strip()
+                or (lp_raw and lp_raw != "[]")
+                or str(r["install_dir"] or "").strip()
+                or str(r["steam_appid"] or "").strip()
+                or (gid in rom_gids)
+            )
+            if not has_launch:
+                miss_launch += 1
+
     return {
         "total": total,
         "tags": by_src,
         "rated": rated,
         "aliased": aliased,
         "described": described,
+        "launchable_total": launchable_total,
+        "missing": {
+            "ratings_unrated": miss_ratings_unrated,
+            "ratings_enrich": miss_ratings_enrich,
+            "ratings_stale": miss_ratings_stale,
+            "tags": miss_tags,
+            "aliases": miss_aliases,
+            "descriptions": miss_descriptions,
+            "launch": miss_launch,
+        },
     }
 
 
@@ -4564,7 +4669,7 @@ def update_game_description(
         vals.append(desc)
     if official_intro is not None:
         sets.append("official_intro = ?")
-        vals.append(str(official_intro or "").strip()[:1200])
+        vals.append(str(official_intro or "").strip()[:6000])
     if official_intro_source is not None:
         sets.append("official_intro_source = ?")
         vals.append(str(official_intro_source or "").strip()[:60])

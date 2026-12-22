@@ -111,7 +111,7 @@ DEFAULT_SETTINGS = {
     "fx_confetti": True,            # Achievement unlock banner + confetti burst
     "fx_countup": True,             # Smooth KPI count-up & entrance animations
     "fx_sound": False,              # Gentle WebAudio UI sound pack (off by default)
-    "fx_sound_pack": "switch",      # "switch" | "anime"
+    "fx_sound_pack": "switch",      # "switch" | "console" | "anime" | "retro"
     # Rinne (Hidden Winter-Window Companion) Voice, Unlock & Silent Grounded AI Mode
     "rinne_unlocked": False,        # Persisted once hard secret trial is completed
     "rinne_enabled": True,          # Toggleable in Settings once unlocked

@@ -30,6 +30,10 @@ IGNORED_EXE_SUBSTRINGS = (
     "updater",
     "setup",
     "report",
+    "bugsplat",
+    "bssndrpt",
+    "senddmp",
+    "werfault",
     "ffmpeg",
 )
 
@@ -150,16 +154,38 @@ def _scan_dir_exes(folder: Path, candidates: list[tuple[int, int, str]]) -> None
         pass
 
 
+_BIN_CONTAINER_DIRS = {
+    "bin",
+    "bin32",
+    "bin64",
+    "binaries",
+    "win64",
+    "win32",
+    "x64",
+    "x86",
+    "game",
+    "client",
+    "engine",
+    "retail",
+    "release",
+    "shipping",
+    "pc",
+    "windows",
+    "build",
+}
+
+
 def _find_candidate_exes(game_dir: Path) -> list[str]:
     """Fast targeted executable discovery (<5ms per game even on 100GB AAA titles)."""
     if not game_dir.exists():
         return []
     candidates: list[tuple[int, int, str]] = []
+    depth1_dirs: list[tuple[str, Path]] = []
 
     # 1. Root folder
     _scan_dir_exes(game_dir, candidates)
 
-    # 2. Common binary paths + depth-1 non-asset folders (including Unreal */Binaries/Win64)
+    # 2. Common binary paths + depth-1 non-asset folders (Unreal */Binaries/Win64, CryEngine Bin/Win64Master*, etc.)
     try:
         with os.scandir(game_dir) as it:
             for entry in it:
@@ -169,6 +195,7 @@ def _find_candidate_exes(game_dir: Path) -> list[str]:
                 if dl in IGNORED_WALK_DIRS:
                     continue
                 sub = Path(entry.path)
+                depth1_dirs.append((dl, sub))
                 _scan_dir_exes(sub, candidates)
                 # Direct check for Unreal / Unity / multi-arch binary folders
                 for nested in (
@@ -181,8 +208,36 @@ def _find_candidate_exes(game_dir: Path) -> list[str]:
                 ):
                     if nested.is_dir():
                         _scan_dir_exes(nested, candidates)
+                # Scan all depth-2 children inside binary/runtime containers (e.g. CryEngine Bin\Win64MasterMasterSteamPGO)
+                if dl in _BIN_CONTAINER_DIRS:
+                    try:
+                        with os.scandir(sub) as it2:
+                            for e2 in it2:
+                                if not e2.is_dir(follow_symlinks=False):
+                                    continue
+                                if e2.name.lower() in IGNORED_WALK_DIRS:
+                                    continue
+                                _scan_dir_exes(Path(e2.path), candidates)
+                    except Exception:
+                        pass
     except Exception:
         pass
+
+    # 3. Safety net: if targeted scan still found 0 executables, inspect remaining depth-2 non-asset folders
+    if not candidates and depth1_dirs:
+        for dl, sub in depth1_dirs:
+            if dl in _BIN_CONTAINER_DIRS:
+                continue
+            try:
+                with os.scandir(sub) as it2:
+                    for e2 in it2:
+                        if not e2.is_dir(follow_symlinks=False):
+                            continue
+                        if e2.name.lower() in IGNORED_WALK_DIRS:
+                            continue
+                        _scan_dir_exes(Path(e2.path), candidates)
+            except Exception:
+                pass
 
     candidates.sort()
     seen: list[str] = []

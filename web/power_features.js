@@ -812,6 +812,7 @@
       } else {
         badge.style.display = "none";
       }
+      if (typeof window.gcSyncSubtabSlider === "function") window.gcSyncSubtabSlider(true);
     }
 
     const srcLabels = { workshop: "Steam 创意工坊", local: "游戏目录 MOD", imported: "手动导入", managed: "托管目录" };

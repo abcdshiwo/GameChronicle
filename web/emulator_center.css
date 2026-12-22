@@ -204,7 +204,7 @@ html[data-theme-mode="light"] .ec-rec-upgrade {
 .ec-plat-pill.active {
   background: var(--accent);
   border-color: var(--accent);
-  color: #ffffff;
+  color: var(--accent-ink, #ffffff);
 }
 
 .ec-catalog-grid {

@@ -1765,20 +1765,40 @@ def api_import_steam_shots(game_id: int, limit: int = 30) -> dict[str, Any]:
 
 # --- Universal PC Library Scanner (Steam / Epic / GOG / Xbox / Ubisoft / EA / Battle.net) ---
 
+def _build_existing_library_identities() -> tuple[list[dict[str, Any]], set[str], set[str]]:
+    games = db.list_game_identities()
+    ex_names: set[str] = set()
+    for g in games:
+        for raw_n in (g.get("name"), g.get("en_name")):
+            sn = str(raw_n or "").strip().lower()
+            if sn:
+                ex_names.add(sn)
+        for al in (g.get("aliases") or []):
+            sa = str(al or "").strip().lower()
+            if sa:
+                ex_names.add(sa)
+    ex_dirs = {
+        library_scanner._norm_install_dir(g["install_dir"])
+        for g in games
+        if g.get("install_dir") and library_scanner._norm_install_dir(g["install_dir"])
+    }
+    return games, ex_names, ex_dirs
+
+
 @app.get("/api/library/scan")
 def api_library_scan() -> dict[str, Any]:
-    games = db.list_game_identities()
+    games, ex_names, ex_dirs = _build_existing_library_identities()
     return library_scanner.scan_all_pc_libraries(
         existing_steam_ids={g["steam_appid"] for g in games if g.get("steam_appid")},
         existing_ext_ids={g["external_id"] for g in games if g.get("external_id")},
-        existing_names={g["name"] for g in games},
+        existing_names=ex_names,
+        existing_install_dirs=ex_dirs,
     )
 
 
 @app.post("/api/library/ai-scan")
 def api_library_ai_scan(body: PcAiScanReq) -> dict[str, Any]:
-    games = db.list_game_identities()
-    ex_names = {g["name"] for g in games} | {g["en_name"] for g in games if g.get("en_name")}
+    _, ex_names, _ = _build_existing_library_identities()
     try:
         return library_scanner.ai_scan_custom_folder(
             folder_path=body.folder_path,
@@ -1791,17 +1811,21 @@ def api_library_ai_scan(body: PcAiScanReq) -> dict[str, Any]:
 
 @app.post("/api/library/import")
 def api_library_import(body: SteamImportReq) -> dict[str, Any]:
-    games = db.list_game_identities()
+    games, ex_names, ex_dirs = _build_existing_library_identities()
     ex_steam = {g["steam_appid"] for g in games if g.get("steam_appid")}
     ex_ext = {g["external_id"] for g in games if g.get("external_id")}
-    ex_names = {g["name"].lower() for g in games}
     imported = []
     for item in body.items:
+        norm_dir = library_scanner._norm_install_dir(item.install_dir or "")
+        item_name_l = item.name.strip().lower()
+        item_en_l = str(item.en_name or "").strip().lower()
         if item.steam_appid and item.steam_appid in ex_steam:
             continue
         if item.external_id and item.external_id in ex_ext:
             continue
-        if item.name.strip().lower() in ex_names:
+        if item_name_l in ex_names or (item_en_l and item_en_l in ex_names):
+            continue
+        if norm_dir and norm_dir in ex_dirs:
             continue
         slug = item.steam_appid or item.external_id or item.name
         cover = (
@@ -1831,7 +1855,11 @@ def api_library_import(body: SteamImportReq) -> dict[str, Any]:
             ex_steam.add(item.steam_appid)
         if item.external_id:
             ex_ext.add(item.external_id)
-        ex_names.add(item.name.strip().lower())
+        ex_names.add(item_name_l)
+        if item_en_l:
+            ex_names.add(item_en_l)
+        if norm_dir:
+            ex_dirs.add(norm_dir)
     return {"ok": True, "count": len(imported), "games": imported}
 
 
@@ -3767,7 +3795,14 @@ def api_smart_organize(body: SmartOrganizeReq) -> dict[str, Any]:
                 batch_web_search=body.batch_web_search,
             )
             cursor += span
-            parts.append(f"{'AI 评分补全' if only_ai_rt else '评分/标签'} {r.get('updated', 0)}/{r.get('total', 0)}")
+            rt_lbl = "AI 评分补全" if only_ai_rt else "评分/标签"
+            rt_upd = int(r.get("updated", 0) or 0)
+            rt_chk = int(r.get("checked", rt_upd) or rt_upd)
+            rt_tot = int(r.get("total", 0) or 0)
+            if rt_chk > rt_upd:
+                parts.append(f"{rt_lbl} 新补 {rt_upd} · 核对 {rt_chk}/{rt_tot}")
+            else:
+                parts.append(f"{rt_lbl} {rt_upd}/{rt_tot}")
         if body.ai_tags:
             span = (20.0 / total_w) * 100.0
             r2 = ai_service.batch_tag_games(

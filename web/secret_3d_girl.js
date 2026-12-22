@@ -483,6 +483,8 @@ let audioCtx = null;
 let audioSourceBound = false;
 let audioAnalyser = null;
 let audioDataArr = null;
+let speechEqEl = null;
+let speechEqBars = [];
 let audioFetchCtrl = null;
 let chatAbortCtrl = null;
 let modelLoadSeq = 0;
@@ -1121,12 +1123,15 @@ function buildTwoLayerLive2DCharacter() {
             vec4 mp = sampleMouthFrame(uMouthIdxCurr, mLocal);
             float mAlpha = mp.a * clamp(uMouthActive, 0.0, 1.0);
             if (mAlpha > 0.005) {
-              // Sample live face skin & atlas reference skin in the EXACT SAME linear space -> 0.00% halo/ring!
-              vec3 upperSkin = 0.5 * (sampleFaceMix(vec2(0.435, 0.520), eMix) + sampleFaceMix(vec2(0.545, 0.520), eMix));
-              vec3 chinSkin  = sampleFaceMix(vec2(0.488, 0.435), eMix);
-              vec3 skinLive  = mix(chinSkin, upperSkin, smoothstep(0.28, 0.86, mLocal.y));
+              // Sample live face skin in linear space: use clean mouth-level perimeter (0.478) around the lips
+              // and only blend upper cheek blush at the very top fringe (mLocal.y > 0.74) -> ZERO pink ring on shy_avert!
+              vec3 midSkin  = 0.5 * (sampleFaceMix(vec2(0.422, 0.478), eMix) + sampleFaceMix(vec2(0.552, 0.478), eMix));
+              vec3 topSkin  = 0.5 * (sampleFaceMix(vec2(0.435, 0.530), eMix) + sampleFaceMix(vec2(0.545, 0.530), eMix));
+              vec3 chinSkin = sampleFaceMix(vec2(0.488, 0.435), eMix);
+              vec3 skinLive = mix(chinSkin, midSkin, smoothstep(0.18, 0.52, mLocal.y));
+              skinLive = mix(skinLive, topSkin, smoothstep(0.74, 0.95, mLocal.y));
               vec3 skinRef   = max(sampleMouthFrame(uMouthIdxCurr, vec2(0.18, 0.50)).rgb, vec3(0.08));
-              vec3 skinRatio = clamp(skinLive / skinRef, vec3(0.86), vec3(1.14));
+              vec3 skinRatio = clamp(skinLive / skinRef, vec3(0.88), vec3(1.12));
               // Linear-space detector for bright peach skin around lips (protects dark outline, red tongue & white teeth!)
               float isMouthSkin = smoothstep(0.58, 0.80, mp.r) * smoothstep(0.46, 0.68, mp.g)
                                 * smoothstep(0.08, 0.20, mp.r - mp.b)
@@ -2123,6 +2128,11 @@ function updateAudioAmplitude(dt) {
     return;
   }
 
+  // Refresh live waveform data before RLE early-return so header speech equalizer always reflects real audio
+  if (playingNow && audioAnalyser && audioDataArr) {
+    try { audioAnalyser.getByteTimeDomainData(audioDataArr); } catch { }
+  }
+
   // Crisp anime cel hard-cut (ZERO double-mouth ghosting!)
   mouthFrameMix = 1.0;
 
@@ -2213,6 +2223,7 @@ function stopLoop() {
     cancelAnimationFrame(rafId);
     rafId = 0;
   }
+  if (speechEqEl) speechEqEl.classList.remove("active");
 }
 
 let lastActiveInteractMs = 0;
@@ -2791,6 +2802,25 @@ function startLoop() {
       currentGlb.position.y = Math.sin(t * 1.7) * 0.022;
     }
 
+    // Live minimal speech waveform equalizer bars in Snow Window header (works across builtin / VRM / GLB, cached ref!)
+    if (speechEqEl) {
+      const speakingNow = isSpeaking && (mouthActive > 0.09 || mouthOpen > 0.08);
+      speechEqEl.classList.toggle("active", speakingNow);
+      if (speakingNow) {
+        const energy = Math.min(1, Math.max(mouthOpen * 1.15, mouthActive * 0.65));
+        for (let bi = 0; bi < speechEqBars.length; bi++) {
+          let amp = energy;
+          if (audioDataArr && audioDataArr.length >= 32) {
+            const idx = Math.floor((bi + 1) * (audioDataArr.length / (speechEqBars.length + 2)));
+            amp = Math.min(1, Math.abs((audioDataArr[idx] - 128) / 56) * 0.72 + energy * 0.55);
+          } else {
+            amp = Math.min(1, energy * (0.55 + 0.45 * Math.abs(Math.sin(t * (7.5 + bi * 1.9) + bi))));
+          }
+          speechEqBars[bi].style.height = `${Math.round(3 + amp * 11)}px`;
+        }
+      }
+    }
+
     renderer.render(scene, camera);
   };
   rafId = requestAnimationFrame(tick);
@@ -3018,6 +3048,7 @@ function stopCurrentVoice(immediateLipReset = true, reason = "stopped") {
     try { currentAudio.pause(); currentAudio.currentTime = 0; } catch { }
   }
   isSpeaking = false;
+  if (speechEqEl) speechEqEl.classList.remove("active");
   _resetLipSyncState(Boolean(immediateLipReset));
   auditioningPresetId = "";
   const cancelCb = pendingVoiceCancelReveal;
@@ -3078,6 +3109,7 @@ async function ensureAudioElementAndAnalyser() {
       audioAnalyser.fftSize = 1024;
       audioAnalyser.smoothingTimeConstant = 0.08;
       audioDataArr = new Uint8Array(audioAnalyser.fftSize);
+      audioDataArr.fill(128);
       src.connect(audioAnalyser);
       audioAnalyser.connect(audioCtx.destination);
       audioSourceBound = true;
@@ -7398,6 +7430,7 @@ function ensureDockDom() {
       <div class="s3d-title-wrap">
         <span class="s3d-dot" id="s3dDot"></span>
         <span class="s3d-title" id="s3dTitle">凛音</span>
+        <span class="s3d-speech-eq" id="s3dSpeechEq" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
       </div>
       <div class="s3d-head-ops">
         <button type="button" class="s3d-ico active" id="s3dBtnVoice" title="关闭语音">🔊</button>
@@ -7492,6 +7525,8 @@ function ensureDockDom() {
   fxLayerEl = document.getElementById("s3dFxLayer");
   loadingEl = document.getElementById("s3dLoading");
   dotEl = document.getElementById("s3dDot");
+  speechEqEl = document.getElementById("s3dSpeechEq");
+  speechEqBars = speechEqEl ? Array.from(speechEqEl.children) : [];
 
   // Restore size & widget mode BEFORE clamping saved coordinates so large mode never clips off-screen!
   try {

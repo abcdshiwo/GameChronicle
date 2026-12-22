@@ -119,6 +119,64 @@ window.gcEnsureGamesLoaded = async () => {
 
 const THEME_PRESETS = [
   {
+    id: "ambient-console",
+    name: "主机原生",
+    mode: "dark",
+    craft: true,
+    craftHero: true,
+    ambient: true,
+    accent: "#e5ebf5",
+    cyan: "#6cb4ff",
+    bg: "#090a0d",
+    desc: "详情页随封面取色",
+    dots: ["#e5ebf5", "#6cb4ff", "#090a0d"],
+  },
+  {
+    id: "curator-archive",
+    name: "深夜藏书阁",
+    mode: "dark",
+    craft: true,
+    ambient: true,
+    accent: "#d8a962",
+    cyan: "#8ab4a6",
+    bg: "#12100e",
+    desc: "胡桃暗房 · 黄铜边",
+    dots: ["#d8a962", "#8ab4a6", "#181512"],
+  },
+  {
+    id: "editorial-print",
+    name: "电玩纸本",
+    mode: "light",
+    craft: true,
+    accent: "#c73b27",
+    cyan: "#1f4fb8",
+    bg: "#f4efe6",
+    desc: "纸本杂志 · 朱红印章",
+    dots: ["#c73b27", "#1f4fb8", "#171614"],
+  },
+  {
+    id: "tactile-hardware",
+    name: "工业掌机",
+    mode: "light",
+    craft: true,
+    accent: "#e54d1a",
+    cyan: "#167a69",
+    bg: "#e3e1db",
+    desc: "钛灰机身 · 实体键帽",
+    dots: ["#e54d1a", "#167a69", "#1b1d20"],
+  },
+  {
+    id: "retro-bios",
+    name: "记忆卡",
+    mode: "dark",
+    craft: true,
+    accent: "#4ee2a6",
+    cyan: "#f2b749",
+    bg: "#0a1113",
+    desc: "复古荧幕 · 像素框",
+    dots: ["#4ee2a6", "#f2b749", "#0e181b"],
+  },
+  {
     id: "kyoto-sakura",
     name: "京都夜樱 · 绘卷",
     mode: "dark",
@@ -286,6 +344,111 @@ const _CUSTOM_CSS_VARS = [
   "--text", "--text-muted", "--text-dim", "--shadow",
 ];
 
+let _ambientExtractSeq = 0;
+
+function _clearDetailAmbientColor() {
+  _ambientExtractSeq += 1;
+  document.documentElement.classList.remove("gc-has-ambient");
+  document.documentElement.style.removeProperty("--gc-ambient-rgb");
+}
+
+function _extractCoverAmbientRgb(imgEl) {
+  try {
+    const w = 24;
+    const h = 24;
+    const cv = document.createElement("canvas");
+    cv.width = w;
+    cv.height = h;
+    const ctx = cv.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return null;
+    ctx.drawImage(imgEl, 0, 0, w, h);
+    const data = ctx.getImageData(0, 0, w, h).data;
+    let sumR = 0;
+    let sumG = 0;
+    let sumB = 0;
+    let sumW = 0;
+    let fallR = 0;
+    let fallG = 0;
+    let fallB = 0;
+    let fallW = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      const a = data[i + 3];
+      if (a < 140) continue;
+      const r = data[i];
+      const g = data[i + 1];
+      const b = data[i + 2];
+      const max = Math.max(r, g, b);
+      const min = Math.min(r, g, b);
+      const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+      const sat = max > 0 ? (max - min) / max : 0;
+      fallR += r;
+      fallG += g;
+      fallB += b;
+      fallW += 1;
+      if (lum < 0.10 || lum > 0.92) continue;
+      // Favor rich mid-tone cover colors over washed highlights or near-black borders
+      const lumBell = 1 - Math.abs(lum - 0.52) * 1.4;
+      const weight = (0.18 + sat * sat * 2.8) * Math.max(0.12, lumBell);
+      sumR += r * weight;
+      sumG += g * weight;
+      sumB += b * weight;
+      sumW += weight;
+    }
+    let r = sumW > 0 ? sumR / sumW : (fallW > 0 ? fallR / fallW : 108);
+    let g = sumW > 0 ? sumG / sumW : (fallW > 0 ? fallG / fallW : 180);
+    let b = sumW > 0 ? sumB / sumW : (fallW > 0 ? fallB / fallW : 255);
+    // Lift overly dark ambient tints so radial glow remains refined and perceptible
+    const maxC = Math.max(r, g, b);
+    if (maxC < 120 && maxC > 1) {
+      const boost = 128 / maxC;
+      r = Math.min(235, r * boost);
+      g = Math.min(235, g * boost);
+      b = Math.min(235, b * boost);
+    }
+    return `${Math.round(r)}, ${Math.round(g)}, ${Math.round(b)}`;
+  } catch {
+    return null;
+  }
+}
+
+function _applyDetailAmbientColor(imgEl) {
+  const seq = ++_ambientExtractSeq;
+  const curId = document.documentElement.dataset.theme || "";
+  const preset = THEME_PRESETS.find((p) => p.id === curId);
+  if (!preset || !preset.ambient || !imgEl) {
+    document.documentElement.classList.remove("gc-has-ambient");
+    document.documentElement.style.removeProperty("--gc-ambient-rgb");
+    return;
+  }
+  const run = () => {
+    if (seq !== _ambientExtractSeq || state.activeView !== "game-detail") return;
+    if (!imgEl.naturalWidth) {
+      document.documentElement.classList.remove("gc-has-ambient");
+      document.documentElement.style.removeProperty("--gc-ambient-rgb");
+      return;
+    }
+    const rgb = _extractCoverAmbientRgb(imgEl);
+    if (rgb) {
+      document.documentElement.style.setProperty("--gc-ambient-rgb", rgb);
+      document.documentElement.classList.add("gc-has-ambient");
+    } else {
+      document.documentElement.classList.remove("gc-has-ambient");
+      document.documentElement.style.removeProperty("--gc-ambient-rgb");
+    }
+  };
+  if (imgEl.complete && imgEl.naturalWidth > 0) {
+    run();
+  } else {
+    imgEl.addEventListener("load", run, { once: true });
+    imgEl.addEventListener("error", () => {
+      if (seq === _ambientExtractSeq) {
+        document.documentElement.classList.remove("gc-has-ambient");
+        document.documentElement.style.removeProperty("--gc-ambient-rgb");
+      }
+    }, { once: true });
+  }
+}
+
 function applyThemeConfig(cfg) {
   const root = document.documentElement;
   const themeId = cfg.ui_theme || "aizome-ukiyoe";
@@ -294,6 +457,7 @@ function applyThemeConfig(cfg) {
   // Clear previous inline custom overrides first
   for (const v of _CUSTOM_CSS_VARS) root.style.removeProperty(v);
 
+  let activePreset = null;
   if (themeId === "custom") {
     const isLight = custom.mode === "light";
     const acc = custom.accent || "#ff7eb6";
@@ -309,6 +473,7 @@ function applyThemeConfig(cfg) {
     root.dataset.theme = "custom";
     root.dataset.themeMode = isLight ? "light" : "dark";
     delete root.dataset.themeIllustrated;
+    delete root.dataset.themeCraft;
     root.style.setProperty("--bg", bg);
     root.style.setProperty("--bg-elev", isLight ? "#ffffff" : darkenHex(bg, 1.35));
     root.style.setProperty("--bg-card", isLight ? "rgba(255, 255, 255, 0.88)" : `rgba(${bgRgb}, 0.86)`);
@@ -337,6 +502,7 @@ function applyThemeConfig(cfg) {
     const preset = THEME_PRESETS.find((p) => p.id === themeId)
       || THEME_PRESETS.find((p) => p.id === "aizome-ukiyoe")
       || THEME_PRESETS[0];
+    activePreset = preset;
     if (preset.id === "emerald-dark") {
       delete root.dataset.theme;
       root.dataset.themeMode = "dark";
@@ -349,6 +515,22 @@ function applyThemeConfig(cfg) {
     } else {
       delete root.dataset.themeIllustrated;
     }
+    if (preset.craft) {
+      root.dataset.themeCraft = "1";
+    } else {
+      delete root.dataset.themeCraft;
+    }
+  }
+
+  // Sync particle engine cleanly: Craft themes stay crisp, legacy themes keep all original particles
+  if (typeof window.gcSyncThemeParticles === "function") {
+    window.gcSyncThemeParticles();
+  }
+  // Sync dynamic Game Detail cover spotlight if switching themes while on Game Detail
+  if (state.activeView === "game-detail" && activePreset && activePreset.ambient) {
+    _applyDetailAmbientColor(document.querySelector("#detailHero .game-hero-cover img"));
+  } else {
+    _clearDetailAmbientColor();
   }
 
   // Apply optional uploaded wallpaper (when empty, illustrated presets render razor-sharp on body::before)
@@ -953,6 +1135,13 @@ function handleTaskCompletion(task) {
     if (typeof window.refreshDbBackups === "function") window.refreshDbBackups();
     if (typeof window.refreshSettingsVoicePackCard === "function") window.refreshSettingsVoicePackCard(false);
     if (typeof window.gcRefreshRinneVoicePack === "function") window.gcRefreshRinneVoicePack();
+  }
+  if (task.status === "done" && typeof window.gcPlayArchiveStamp === "function") {
+    if ((task.kind === "ai_review" && task.refresh_hint === "reviews") || task.kind === "review" || task.kind === "batch_review") {
+      window.gcPlayArchiveStamp("游戏评测已归档", "REVIEWED");
+    } else if (task.kind === "ai_summarize" || task.kind === "summarize" || task.kind === "ai_review") {
+      window.gcPlayArchiveStamp(task.kind === "ai_review" ? "对局复盘已归档" : "历程总结已归档", "ARCHIVED");
+    }
   }
   if (typeof _markViewsDirty === "function") _markViewsDirty("dashboard", "games", "recap", "reviews");
   if (state.activeView === "dashboard") loadDashboard();
@@ -1613,53 +1802,76 @@ function switchView(view, opts = {}) {
   if (view === "game-detail" && oldView && oldView !== "game-detail") {
     state.prevView = oldView;
   }
+  if (view !== "game-detail") {
+    _clearDetailAmbientColor();
+  }
 
   const hasCachedDom = _viewHasCachedDom(view);
   const isReturningCached = Boolean(hasCachedDom && oldView !== view && !opts.resetScroll && view !== "game-detail");
 
+  // Compute activeView & pendingSavedY synchronously so async View Transition callbacks cannot race load/scroll restore!
   state.activeView = view;
-  $$(".view").forEach((v) => {
-    v.classList.remove("active");
-    v.classList.remove("no-anim");
-  });
-  const target = $(`#view-${view}`);
-  if (target) {
-    if (isReturningCached) target.classList.add("no-anim");
-    target.classList.add("active");
-  }
-
-  // Restore target scroll IMMEDIATELY in the exact same frame as showing target (eliminates visible snap/stutter!)
   let pendingSavedY = null;
+  let targetScrollAction = "keep";
   if (!opts.keepScroll) {
     if (opts.resetScroll) {
-      _scrollRestoreSeq += 1;
-      _isRestoringScroll = false;
-      _setScrollY(0);
+      targetScrollAction = "zero";
     } else if (view === "game-detail") {
-      if (!opts.fromPopState && !opts.restoreScroll && oldView !== view) {
-        _scrollRestoreSeq += 1;
-        _isRestoringScroll = false;
-        _setScrollY(0);
-      }
+      if (!opts.fromPopState && !opts.restoreScroll && oldView !== view) targetScrollAction = "zero";
     } else if (oldView !== view) {
       const savedY = typeof opts.savedScrollY === "number"
         ? opts.savedScrollY
         : Number((state.viewScroll && state.viewScroll[view]) || 0);
       if (savedY > 0) {
         pendingSavedY = savedY;
-        _setScrollY(savedY);
+        targetScrollAction = "restore";
       } else {
-        _scrollRestoreSeq += 1;
-        _isRestoringScroll = false;
-        _setScrollY(0);
+        targetScrollAction = "zero";
       }
     }
+  }
+
+  const swapSeq = (state._viewSwapSeq = (state._viewSwapSeq || 0) + 1);
+  const applyViewDomSwap = () => {
+    if (swapSeq !== state._viewSwapSeq) return;
+    $$(".view").forEach((v) => {
+      v.classList.remove("active");
+      v.classList.remove("no-anim");
+    });
+    const target = $(`#view-${view}`);
+    if (target) {
+      if (isReturningCached) target.classList.add("no-anim");
+      target.classList.add("active");
+    }
+
+    // Restore target scroll IMMEDIATELY in the exact same frame as showing target (eliminates visible snap/stutter!)
+    if (targetScrollAction === "zero") {
+      _scrollRestoreSeq += 1;
+      _isRestoringScroll = false;
+      _setScrollY(0);
+    } else if (targetScrollAction === "restore" && pendingSavedY !== null) {
+      _setScrollY(pendingSavedY);
+    }
+  };
+
+  // Native Hero Cover Morph View Transition when flying between Games shelf and Game Detail
+  if (typeof window.gcRunHeroCoverTransition === "function" && !opts.skipViewTransition) {
+    if (oldView === "games" && view === "game-detail" && opts.heroTransitionGameId) {
+      window.gcRunHeroCoverTransition("to-detail", opts.heroTransitionGameId, applyViewDomSwap);
+    } else if (oldView === "game-detail" && view === "games" && state.activeGameId && isReturningCached) {
+      window.gcRunHeroCoverTransition("from-detail", state.activeGameId, applyViewDomSwap);
+    } else {
+      applyViewDomSwap();
+    }
+  } else {
+    applyViewDomSwap();
   }
 
   $$("#mainNav .nav-item").forEach((btn) => {
     const active = btn.dataset.view === view || (view === "game-detail" && btn.dataset.view === "games");
     btn.classList.toggle("active", active);
   });
+  if (typeof window.gcSyncNavSlider === "function") window.gcSyncNavSlider(false);
   _updateBackBtnLabel();
 
   if (!opts.fromPopState && !opts.skipHistory) {
@@ -3421,6 +3633,7 @@ window.summarizeSession = async (sid, btn) => {
       if (attachSubmittedTask(res.task, false)) toast("已加入后台队列进行 AI 看图总结，可在右下角浮窗查看进度");
     } else {
       toast(`AI 总结完成！共分析 ${res.frames_sent} 帧`);
+      if (typeof window.gcPlayArchiveStamp === "function") window.gcPlayArchiveStamp("历程总结已归档", "ARCHIVED");
       if (state.activeView === "game-detail" && state.activeGameId) openGameDetail(state.activeGameId);
       else loadDashboard();
     }
@@ -4942,6 +5155,24 @@ function renderGamesGrid() {
   } else {
     grid.innerHTML = nextHtmls.join("");
     if (window.gcDecorateGameCards) window.gcDecorateGameCards();
+    // Snappy 18ms stagger entrance for first 14 visible cards only while viewing #games, then clean up class!
+    if (state.activeView === "games") {
+      const cards = grid.children;
+      const lim = Math.min(14, cards.length);
+      const stagSeq = (state._staggerSeq = (state._staggerSeq || 0) + 1);
+      for (let i = 0; i < lim; i++) {
+        cards[i].style.setProperty("--gc-stagger", String(i));
+        cards[i].classList.add("gc-stagger-in");
+      }
+      if (lim > 0) {
+        setTimeout(() => {
+          if (stagSeq !== state._staggerSeq) return;
+          for (let i = 0; i < grid.children.length; i++) {
+            grid.children[i].classList.remove("gc-stagger-in");
+          }
+        }, 260 + lim * 18 + 80);
+      }
+    }
   }
   state._lastGamesCardIds = nextIds;
   state._lastGamesCardHtmls = nextHtmls;
@@ -5549,12 +5780,35 @@ window.openGameDetail = async (gameId, opts = {}) => {
       : 0);
 
   state.activeGameId = gameId;
+  if (!isSameGame) state.activeGame = null;
+
+  // Pre-seed instant cover placeholder from cached games list / live shelf cover for accurate Hero Cover Flight
+  let heroMorphId = null;
+  if (!isSameGame && prevView === "games" && !opts.fromPopState) {
+    const cachedG = (state.games || []).find((x) => Number(x.id) === Number(gameId));
+    const shelfImg = document.querySelector(
+      `#gamesGrid .game-card[data-gid="${gameId}"] .game-cover-wrap img, #gamesGrid .vnext-case[data-gid="${gameId}"] .vnext-case-art img`
+    );
+    const instantCov = (shelfImg && (shelfImg.currentSrc || shelfImg.getAttribute("src"))) || "";
+    if ((cachedG || instantCov) && $("#detailHero")) {
+      const preCov = instantCov || (cachedG ? resolveGameCoverUrl(cachedG, null, 640) : "");
+      const titleTxt = cachedG ? cachedG.name : (shelfImg ? shelfImg.alt : "");
+      $("#detailHero").innerHTML = `
+        <div class="game-hero-cover">${preCov ? `<img src="${esc(preCov)}" decoding="async" alt="${esc(titleTxt)}" />` : `<div class="game-cover-fallback">${esc((titleTxt || "").slice(0, 2))}</div>`}</div>
+        <div><h2>${esc(titleTxt)}</h2><div class="muted">正在载入档案...</div></div>
+      `;
+      if (preCov) heroMorphId = gameId;
+    }
+  }
+
   switchView("game-detail", {
     ...opts,
     keepScroll: isSameGame || Boolean(opts.keepScroll),
     skipHistory: isSameGame || Boolean(opts.skipHistory),
+    heroTransitionGameId: heroMorphId,
   });
-  if (!isSameGame && !opts.keepScroll && !opts.fromPopState && !opts.restoreScroll) {
+  // Only force synchronous scroll-top when switching Game A -> Game B (switchView already handles other transitions inside VT)
+  if (!isSameGame && prevView === "game-detail" && !opts.keepScroll && !opts.fromPopState && !opts.restoreScroll) {
     _scrollRestoreSeq += 1;
     _isRestoringScroll = false;
     _setScrollY(0);
@@ -5644,7 +5898,7 @@ window.openGameDetail = async (gameId, opts = {}) => {
     );
 
     $("#detailHero").innerHTML = `
-      <div class="game-hero-cover">${covHtml}</div>
+      <div class="game-hero-cover" onclick="if(window.openPhysicalCaseModal)openPhysicalCaseModal()" title="3D 包装盒">${covHtml}<span class="gc-cover-3d-pill">3D 包装</span></div>
       <div>
         <h2>${esc(g.name)}</h2>
         <div class="hero-pills">
@@ -5682,15 +5936,17 @@ window.openGameDetail = async (gameId, opts = {}) => {
                  <div style="flex:1;min-width:0">
                    ${g.description ? `<div>📖 ${esc(g.description)}</div>` : ""}
                    ${g.official_intro ? `
-                     <details ${!g.description || g.official_intro.length <= 165 ? "open" : ""} style="margin-top:${g.description ? "8px;padding-top:8px;border-top:1px dashed var(--border)" : "0"}">
-                       <summary style="cursor:pointer;font-size:12px;font-weight:700;color:var(--text-muted);user-select:none;display:flex;align-items:center;gap:6px">
-                         <span>▾ 🏪 官方商店介绍摘录</span>
+                     <details class="gc-official-details" ${!g.description || g.official_intro.length <= 420 ? "open" : ""} style="margin-top:${g.description ? "8px;padding-top:8px;border-top:1px dashed var(--border)" : "0"}">
+                       <summary class="gc-official-summary">
+                         <span class="gc-official-caret" aria-hidden="true">▸</span>
+                         <span>🏪 官方商店介绍</span>
                          ${g.official_intro_source ? `<span class="badge" style="font-size:10.5px;padding:1px 6px">${esc(g.official_intro_source)}</span>` : ""}
+                         ${g.official_intro.length > 260 ? `<span class="gc-official-len">共 ${g.official_intro.length} 字<span class="gc-official-expand-hint"> · 点击展开全文</span></span>` : ""}
                        </summary>
-                       <div style="margin-top:6px;white-space:pre-line;font-size:12.5px;line-height:1.7;color:var(--text-secondary,var(--text))">${esc(g.official_intro)}</div>
+                       <div class="gc-official-body">${esc(g.official_intro)}</div>
                      </details>` : ""}
                  </div>
-                 <button type="button" class="btn btn-sm btn-ghost" style="padding:2px 7px;font-size:11px;flex-shrink:0" onclick="gcGenSingleDescription(${g.id})" title="拉取官方商店介绍并重新生成 AI 导读">↻</button>
+                 <button type="button" class="btn btn-sm btn-ghost" style="padding:2px 7px;font-size:11px;flex-shrink:0" onclick="gcGenSingleDescription(${g.id})" title="拉取完整官方商店介绍并重新生成 AI 导读">↻</button>
                </div>
              </div>`
           : `<div style="margin-top:8px"><button type="button" class="btn btn-sm btn-ghost" style="padding:3px 9px;font-size:11.5px" onclick="gcGenSingleDescription(${g.id})">📖 ✨ 拉取官方介绍 &amp; AI 简介</button></div>`}
@@ -5704,11 +5960,32 @@ window.openGameDetail = async (gameId, opts = {}) => {
         })()}
       </div>
     `;
+    _applyDetailAmbientColor($("#detailHero .game-hero-cover img"));
+
+    // Apply Cinema Parallax Hero Backdrop (prefer game's highlight screenshot, else crisp blurred cover art)
+    if (typeof window.gcApplyDetailCinemaBackdrop === "function") {
+      let bestShot = null;
+      for (const s of (sessions || [])) {
+        for (const sh of (s.screenshots || [])) {
+          if (sh && sh.is_highlight && (sh.thumb_path || sh.file_path)) { bestShot = sh; break; }
+          if (!bestShot && sh && (sh.thumb_path || sh.file_path)) bestShot = sh;
+        }
+        if (bestShot && bestShot.is_highlight) break;
+      }
+      if (bestShot) {
+        window.gcApplyDetailCinemaBackdrop($("#detailHero"), shotThumbUrl(bestShot, 1280), false);
+      } else {
+        window.gcApplyDetailCinemaBackdrop($("#detailHero"), covSrc || "", true);
+      }
+    }
 
     // Reset subtab to timeline ONLY when opening a different game; preserve active subtab on same-game refresh!
     if (!isSameGame && !opts.keepSubtab) {
       $$("#detailSubtabs .subtab").forEach((b) => b.classList.toggle("active", b.dataset.sub === "timeline"));
       $$("#view-game-detail .subview").forEach((sv) => sv.classList.toggle("active", sv.id === "subview-timeline"));
+    }
+    if (typeof window.gcSyncSubtabSlider === "function") {
+      requestAnimationFrame(() => window.gcSyncSubtabSlider(true));
     }
     const achBadge = $("#detailAchTabBadge");
     if (achBadge) {
@@ -5730,7 +6007,16 @@ window.openGameDetail = async (gameId, opts = {}) => {
     if (restoreY > 0 && state.activeView === "game-detail" && Number(state.activeGameId) === Number(gameId)) {
       _restoreScrollReliable(restoreY);
     }
-  } catch (e) { toast(e.message, true); }
+  } catch (e) {
+    toast(e.message, true);
+    if (myDetailSeq === state._detailReqSeq && state.activeView === "game-detail" && $("#detailHero")) {
+      $("#detailHero").innerHTML = `
+        <div class="empty-state" style="grid-column:1/-1;padding:24px">
+          加载游戏档案失败：${esc(e.message || "未知错误")}
+          <div style="margin-top:10px"><button type="button" class="btn btn-sm btn-outline" onclick="openGameDetail(${Number(gameId)}, { skipHistory: true })">↻ 重试</button></div>
+        </div>`;
+    }
+  }
 };
 
 function isLolClientGame(g) {
@@ -9134,9 +9420,11 @@ function bindEvents() {
       if (window.triggerAchievementUnlock && payload.status !== prevStatus) {
         if (payload.status === "perfect") {
           window.triggerAchievementUnlock(`白金达成 · 《${saved.name}》`, "完美制霸！该游戏已晋升为 SSR 全息闪卡 ✨", "👑", "PLATINUM UNLOCKED");
+          if (typeof window.gcPlayArchiveStamp === "function") window.gcPlayArchiveStamp("恭喜白金达成", "PERFECT");
           if (window.gcRinneOnMilestone) window.gcRinneOnMilestone(saved.name, "perfect", saved.id);
         } else if (payload.status === "completed") {
           window.triggerAchievementUnlock(`恭喜通关 · 《${saved.name}》`, "又一段难忘的冒险画上圆满句号！", "🏆", "GAME COMPLETED");
+          if (typeof window.gcPlayArchiveStamp === "function") window.gcPlayArchiveStamp("恭喜通关归档", "CLEARED");
           if (window.gcRinneOnMilestone) window.gcRinneOnMilestone(saved.name, "completed", saved.id);
         }
         if (window.gcCheckAchievements) window.gcCheckAchievements();
@@ -9321,6 +9609,7 @@ function bindEvents() {
       });
       closeModal("manualLogModal");
       toast("已补录本次游玩记录");
+      if (typeof window.gcPlayArchiveStamp === "function") window.gcPlayArchiveStamp("游玩历程已归档", "ARCHIVED");
       openGameDetail(state.activeGameId);
     } catch (e) { toast(e.message, true); }
     finally { if (btn) { btn.disabled = false; btn.textContent = oldTxt; } }
@@ -10325,18 +10614,108 @@ function bindEvents() {
     });
   }
 
-  // Theme Studio Modal (Illustrated Art Presets + Classic Presets + Custom Colors + Wallpaper)
+  // Theme Studio Modal (Craft Native Themes + Grouped Legacy Presets + Custom Colors + Wallpaper)
+  function _renderCraftPreviewHtml(p) {
+    if (p.id === "ambient-console") {
+      return `
+        <div class="theme-craft-preview" style="background-color:#090a0d;background-image:radial-gradient(ellipse 85% 110% at 18% 20%, rgba(108,180,255,0.40) 0%, #0d1018 58%, #090a0d 100%);border-color:rgba(108,180,255,0.34)">
+          <div class="tcp-bar">
+            <span class="tcp-pill" style="background:rgba(255,255,255,0.14);color:#f5f7fb">AMBIENT</span>
+          </div>
+          <div class="tcp-mock">
+            <div class="tcp-cover" style="background:linear-gradient(145deg,#3b82f6,#1d3557);box-shadow:0 6px 14px rgba(108,180,255,0.35)"></div>
+            <div class="tcp-lines">
+              <div class="tcp-line" style="background:#f5f7fb"></div>
+              <div class="tcp-line short" style="background:#98a2b3"></div>
+            </div>
+            <div class="tcp-stamp" style="background:rgba(255,255,255,0.14);color:#f5f7fb">96</div>
+          </div>
+        </div>`;
+    }
+    if (p.id === "curator-archive") {
+      return `
+        <div class="theme-craft-preview" style="background-color:#15120f;background-image:radial-gradient(ellipse 75% 90% at 16% 18%, rgba(216,169,98,0.26) 0%, #15120f 68%);border-color:rgba(216,169,98,0.38)">
+          <div class="tcp-bar">
+            <span class="tcp-pill" style="background:rgba(216,169,98,0.18);color:#e6be78">ARCHIVE</span>
+          </div>
+          <div class="tcp-mock">
+            <div class="tcp-cover" style="background:linear-gradient(145deg,#7d5a34,#2b1f14);border:1px solid rgba(216,169,98,0.45)"></div>
+            <div class="tcp-lines">
+              <div class="tcp-line" style="background:#f0e9df"></div>
+              <div class="tcp-line short" style="background:#a69c8e"></div>
+            </div>
+            <div class="tcp-stamp" style="background:rgba(216,169,98,0.22);color:#e6be78;border:1px solid rgba(216,169,98,0.45)">UR</div>
+          </div>
+        </div>`;
+    }
+    if (p.id === "editorial-print") {
+      return `
+        <div class="theme-craft-preview is-sharp" style="background:#fbf8f1;border:1.5px solid #171614;box-shadow:3px 3px 0 rgba(23,22,20,0.12)">
+          <div class="tcp-bar">
+            <span class="tcp-pill" style="background:#171614;color:#fbf8f1;border-radius:1px">ISSUE 04</span>
+          </div>
+          <div class="tcp-mock">
+            <div class="tcp-cover" style="background:linear-gradient(145deg,#c73b27,#1f4fb8);border-radius:1px;border:1px solid #171614"></div>
+            <div class="tcp-lines">
+              <div class="tcp-line" style="background:#171614;border-radius:0"></div>
+              <div class="tcp-line short" style="background:#565148;border-radius:0"></div>
+            </div>
+            <div class="tcp-stamp" style="background:#c73b27;color:#fbf8f1;border-radius:1px;transform:rotate(-4deg)">94</div>
+          </div>
+        </div>`;
+    }
+    if (p.id === "tactile-hardware") {
+      return `
+        <div class="theme-craft-preview is-hardware" style="background:#e7e5df;border:1px solid rgba(27,29,32,0.26);box-shadow:inset 0 1px 0 rgba(255,255,255,0.9)">
+          <div class="tcp-bar">
+            <span class="tcp-pill" style="background:#1a1c1f;color:#e9ece8">OLED</span>
+          </div>
+          <div class="tcp-mock">
+            <div class="tcp-cover" style="background:linear-gradient(180deg,#f5f4f0,#dcdad3);border:1px solid rgba(27,29,32,0.25);box-shadow:0 2px 0 rgba(27,29,32,0.18)"></div>
+            <div class="tcp-lines">
+              <div class="tcp-line" style="background:#1b1d20"></div>
+              <div class="tcp-line short" style="background:#52565e"></div>
+            </div>
+            <div class="tcp-stamp" style="background:#e54d1a;color:#fff;box-shadow:0 2px 0 #8d2908">A</div>
+          </div>
+        </div>`;
+    }
+    return `
+      <div class="theme-craft-preview is-sharp" style="background:repeating-linear-gradient(0deg, rgba(78,226,166,0.04) 0px, rgba(78,226,166,0.04) 2px, rgba(0,0,0,0.3) 2px, rgba(0,0,0,0.3) 3px), #0c1417;border:1px solid rgba(78,226,166,0.48)">
+        <div class="tcp-bar">
+          <span class="tcp-pill" style="background:rgba(78,226,166,0.15);color:#4ee2a6;border:1px solid rgba(78,226,166,0.4)">MEM CARD</span>
+        </div>
+        <div class="tcp-mock">
+          <div class="tcp-cover" style="background:#122328;border:1px solid rgba(78,226,166,0.5);border-radius:1px"></div>
+          <div class="tcp-lines">
+            <div class="tcp-line" style="background:#4ee2a6;border-radius:0"></div>
+            <div class="tcp-line short" style="background:#82a39b;border-radius:0"></div>
+          </div>
+          <div class="tcp-stamp" style="background:rgba(242,183,73,0.2);color:#f2b749;border:1px solid rgba(242,183,73,0.5);border-radius:1px">OK</div>
+        </div>
+      </div>`;
+  }
+
   function renderThemePresetCards() {
     const grid = $("#themePresetGrid");
     if (!grid) return;
     const curId = state.themeDraft.ui_theme || "aizome-ukiyoe";
-    const renderCard = (p) => {
+    const renderCraftCard = (p) => `
+      <button type="button" class="theme-swatch-card is-craft ${p.craftHero ? "is-craft-hero" : ""} ${curId === p.id ? "active" : ""}" onclick="pickThemePreset('${p.id}')">
+        ${_renderCraftPreviewHtml(p)}
+        <div class="theme-craft-meta">
+          <div class="theme-swatch-name">${esc(p.name)}</div>
+          <div class="theme-swatch-desc">${esc(p.desc)}</div>
+        </div>
+      </button>
+    `;
+    const renderLegacyCard = (p) => {
       const hasArt = Boolean(p.bgImage);
       const previewStyle = hasArt
         ? `background-color:${p.bg};background-image:url('${esc(p.bgImage)}');background-size:cover;background-position:center;`
         : `background:${p.grad};`;
       const artBadge = hasArt
-        ? `<span class="theme-swatch-art-badge ${p.mode === "light" ? "is-light" : ""}">🎨 精修手绘</span>`
+        ? `<span class="theme-swatch-art-badge ${p.mode === "light" ? "is-light" : ""}">手绘</span>`
         : "";
       return `
         <button type="button" class="theme-swatch-card ${hasArt ? "is-illustrated" : ""} ${curId === p.id ? "active" : ""}" onclick="pickThemePreset('${p.id}')">
@@ -10351,16 +10730,34 @@ function bindEvents() {
         </button>
       `;
     };
-    const illustrated = THEME_PRESETS.filter((p) => p.bgImage);
-    const classic = THEME_PRESETS.filter((p) => !p.bgImage);
+    const craftList = THEME_PRESETS.filter((p) => p.craft);
+    const legacyIllustrated = THEME_PRESETS.filter((p) => !p.craft && p.bgImage);
+    const legacyClassic = THEME_PRESETS.filter((p) => !p.craft && !p.bgImage);
+    const legacyTotal = legacyIllustrated.length + legacyClassic.length;
+    const isLegacyActive = THEME_PRESETS.some((p) => !p.craft && p.id === curId);
+
     grid.innerHTML = `
-      ${illustrated.length ? `
-        <div class="theme-preset-group-label">精修手绘主题 · 原创水彩 / 绘卷画集</div>
-        <div class="theme-illustrated-grid">${illustrated.map(renderCard).join("")}</div>
+      ${craftList.length ? `
+        <div class="theme-preset-group-label">精选主题</div>
+        <div class="theme-craft-grid">${craftList.map(renderCraftCard).join("")}</div>
       ` : ""}
-      ${classic.length ? `
-        <div class="theme-preset-group-label">经典光影预设</div>
-        <div class="theme-classic-grid">${classic.map(renderCard).join("")}</div>
+      ${legacyTotal ? `
+        <details class="theme-legacy-drawer" ${isLegacyActive ? "open" : ""}>
+          <summary>
+            <span><span class="theme-legacy-chev">▸</span>经典主题</span>
+            <span class="theme-legacy-count">${legacyTotal} 套</span>
+          </summary>
+          <div class="theme-legacy-body">
+            ${legacyIllustrated.length ? `
+              <div class="theme-preset-group-label">手绘绘卷</div>
+              <div class="theme-illustrated-grid">${legacyIllustrated.map(renderLegacyCard).join("")}</div>
+            ` : ""}
+            ${legacyClassic.length ? `
+              <div class="theme-preset-group-label">经典光影</div>
+              <div class="theme-classic-grid">${legacyClassic.map(renderLegacyCard).join("")}</div>
+            ` : ""}
+          </div>
+        </details>
       ` : ""}
     `;
   }
@@ -10370,13 +10767,12 @@ function bindEvents() {
     if (!b) return;
     const tid = state.themeDraft.ui_theme || "aizome-ukiyoe";
     if (tid === "custom") {
-      const mLbl = (state.themeDraft.ui_theme_custom || {}).mode === "light" ? "浅色自定义" : "深色自定义";
-      b.textContent = `当前预览：${mLbl}`;
+      b.textContent = (state.themeDraft.ui_theme_custom || {}).mode === "light" ? "浅色自定义" : "深色自定义";
     } else {
       const p = THEME_PRESETS.find((x) => x.id === tid)
         || THEME_PRESETS.find((x) => x.id === "aizome-ukiyoe")
         || THEME_PRESETS[0];
-      b.textContent = `当前预览：${p.name}`;
+      b.textContent = p.name;
     }
   }
 
@@ -10420,8 +10816,8 @@ function bindEvents() {
     $("#thBgBlur").value = String(blurPx);
     $("#thBgBlurVal").textContent = `${blurPx}px`;
     $("#thBgStatus").textContent = d.ui_theme_bg_image
-      ? `已加载壁纸：${d.ui_theme_bg_image}`
-      : (preset && preset.bgImage ? "已启用主题内置精修手绘背景（上传本地壁纸可替换）" : "当前未使用背景图");
+      ? (preset && preset.craft ? `已保留（精选主题下暂不显示）` : d.ui_theme_bg_image)
+      : (preset && preset.bgImage ? "内置手绘背景" : "未使用");
     renderThemePresetCards();
     updateThemePreviewBadge();
   }
@@ -10494,7 +10890,11 @@ function bindEvents() {
       bg,
       card_alpha: 0.84,
     };
-    if (!wasCustom) renderThemePresetCards();
+    if (!wasCustom) {
+      renderThemePresetCards();
+      const stEl = $("#thBgStatus");
+      if (stEl) stEl.textContent = state.themeDraft.ui_theme_bg_image || "未使用";
+    }
     updateThemePreviewBadge();
     _scheduleThemePreviewApply();
   };
@@ -10526,9 +10926,10 @@ function bindEvents() {
       const res = await api("/api/settings/theme-bg", { method: "POST", body: fd });
       state.themeDraft.ui_theme_bg_image = res.filename;
       state.settings.ui_theme_bg_image = res.filename;
-      $("#thBgStatus").textContent = `已加载壁纸：${res.filename}`;
+      const curDraftPreset = THEME_PRESETS.find((p) => p.id === state.themeDraft.ui_theme);
+      syncThemeModalControls();
       applyThemeConfig(state.themeDraft);
-      toast("自定义壁纸已上传并实时预览！");
+      toast(curDraftPreset && curDraftPreset.craft ? "壁纸已上传并保留（切回经典或自定义主题时生效）" : "自定义壁纸已上传并实时预览！");
       if (window.gcRecordEvent) window.gcRecordEvent("theme_switches", 1);
     } catch (err) { toast(err.message, true); }
     e.target.value = "";

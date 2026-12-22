@@ -1,0 +1,915 @@
+/* ============================================================================
+   GameChronicle · Kinetic Motion & Tactile Studio
+   GPU-only, crisp console-grade transitions & tactile feedback:
+   1. GPU FLIP Hero Cover Flight (Shelf <-> Detail)
+   2. Cinema Parallax Hero Backdrop on Game Detail
+   3. Spring-Sliding Pill Indicators (Sidebar Nav & Detail Subtabs)
+   4. Proximity Display-Case Border Spotlight + Hover Color Aura
+   5. Tactile Pointer Ripple + Press Squish + Snappy 18ms Stagger Entrance
+   6. 3D Physical Game Case / Cartridge Inspector (Switch / PS5 / Xbox / Retro / Steelbook)
+   7. Live Recording Flow Bar, Archive Seal Stamp & Subtle Time-of-Day Atmosphere
+   8. Live Audio-Reactive Speech Waveform Ribbon (Snow Window)
+   ============================================================================ */
+
+/* ----------------------------------------------------------------------------
+   1. GPU FLIP Hero Cover Flight (Shelf <-> Detail)
+   ---------------------------------------------------------------------------- */
+.gc-fly-cover {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 3000;
+  pointer-events: none;
+  margin: 0;
+  overflow: hidden;
+  border-radius: 10px;
+  background: var(--bg-inset, #0e141c);
+  contain: layout style paint;
+  will-change: transform, width, height, box-shadow;
+}
+.gc-fly-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+  display: block;
+}
+.gc-fly-cover::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    118deg,
+    transparent 22%,
+    rgba(255, 255, 255, 0.28) 48%,
+    rgba(255, 255, 255, 0.06) 56%,
+    transparent 74%
+  );
+  transform: translateX(-120%);
+  animation: gcFlySheen 0.42s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+@keyframes gcFlySheen {
+  from { transform: translateX(-115%); opacity: 0.9; }
+  to   { transform: translateX(120%); opacity: 0; }
+}
+html.gc-cover-flying-detail #detailHero .game-hero-cover {
+  opacity: 0 !important;
+}
+.gc-fly-target-hidden {
+  opacity: 0 !important;
+}
+html.gc-cover-flying-detail #view-game-detail .game-hero > :not(.game-hero-cover):not(.gc-hero-cinema-bg),
+html.gc-cover-flying-detail #view-game-detail .subtabs,
+html.gc-cover-flying-detail #view-game-detail .panel {
+  animation: gcFlyDetailReveal 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes gcFlyDetailReveal {
+  from { opacity: 0.25; transform: translateY(10px); }
+  to   { opacity: 1; transform: none; }
+}
+.gc-fly-landed {
+  animation: gcFlyLandPulse 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes gcFlyLandPulse {
+  0% { box-shadow: 0 0 0 2px rgba(var(--accent-rgb), 0.72), 0 0 22px rgba(var(--accent-rgb), 0.28); }
+  100% { box-shadow: 0 0 0 0 rgba(var(--accent-rgb), 0); }
+}
+
+/* ----------------------------------------------------------------------------
+   2. Cinema Parallax Hero Backdrop on Game Detail (osu! / Official Site Feel)
+   ---------------------------------------------------------------------------- */
+#view-game-detail .game-hero {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+}
+#view-game-detail .game-hero > *:not(.gc-hero-cinema-bg) {
+  position: relative;
+  z-index: 2;
+}
+.gc-hero-cinema-bg {
+  position: absolute;
+  inset: -18px;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+  border-radius: inherit;
+}
+.gc-hero-cinema-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 28%;
+  opacity: 0;
+  transform: translate3d(0, var(--gc-hero-py, 0px), 0) scale(1.09);
+  transition: opacity 0.48s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform, opacity;
+  filter: saturate(1.16) brightness(0.62);
+}
+.gc-hero-cinema-img.is-cover-fallback {
+  filter: blur(18px) saturate(1.28) brightness(0.54);
+  transform: translate3d(0, var(--gc-hero-py, 0px), 0) scale(1.20);
+}
+.gc-hero-cinema-img.visible {
+  opacity: 0.42;
+}
+.gc-hero-cinema-scrim {
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(96deg, var(--bg-card) 0%, rgba(10, 12, 16, 0.42) 48%, rgba(10, 12, 16, 0.72) 100%),
+    linear-gradient(180deg, rgba(10, 12, 16, 0.14) 0%, var(--bg-card) 94%);
+}
+html[data-theme-mode="light"] .gc-hero-cinema-img.visible {
+  opacity: 0.18;
+  filter: saturate(1.05) brightness(0.95);
+}
+html[data-theme-mode="light"] .gc-hero-cinema-img.is-cover-fallback.visible {
+  opacity: 0.15;
+  filter: blur(18px) saturate(1.1);
+}
+html[data-theme-mode="light"] .gc-hero-cinema-scrim {
+  background:
+    linear-gradient(96deg, var(--bg-card) 12%, rgba(255, 255, 255, 0.62) 56%, var(--bg-card) 100%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.16) 0%, var(--bg-card) 92%);
+}
+html[data-theme="editorial-print"] .gc-hero-cinema-img.visible {
+  opacity: 0.11;
+  filter: grayscale(0.75) contrast(1.12);
+}
+html[data-theme="tactile-hardware"] .gc-hero-cinema-img.visible {
+  opacity: 0.12;
+  filter: saturate(0.75) contrast(1.05);
+}
+html[data-theme="ambient-console"] .gc-hero-cinema-img.visible {
+  opacity: 0.46;
+}
+
+/* Interactive Cover Sheen & 3D Case Hint on Game Detail */
+#view-game-detail .game-hero-cover {
+  position: relative;
+  cursor: pointer;
+  border-radius: 10px;
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+#view-game-detail .game-hero-cover:hover {
+  transform: translateY(-3px) scale(1.018);
+}
+#view-game-detail .game-hero-cover::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: linear-gradient(118deg, transparent 22%, rgba(255, 255, 255, 0.28) 46%, rgba(255, 255, 255, 0.05) 54%, transparent 72%);
+  transform: translateX(-115%);
+  transition: transform 0.62s cubic-bezier(0.22, 1, 0.36, 1);
+}
+#view-game-detail .game-hero-cover:hover::after {
+  transform: translateX(115%);
+}
+.gc-cover-3d-pill {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  z-index: 4;
+  padding: 3px 8px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  color: #f8fafc;
+  background: rgba(12, 14, 20, 0.76);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  opacity: 0;
+  transform: translateY(4px);
+  transition: opacity 0.18s ease, transform 0.18s ease;
+  pointer-events: none;
+}
+#view-game-detail .game-hero-cover:hover .gc-cover-3d-pill {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+/* ----------------------------------------------------------------------------
+   3. Spring-Sliding Pill Indicators (osu! / Switch Tactile Navigation)
+   ---------------------------------------------------------------------------- */
+#mainNav {
+  position: relative;
+}
+#mainNav .nav-item {
+  position: relative;
+  z-index: 1;
+}
+.gc-nav-slider {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  border-radius: 10px;
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0;
+  background: rgba(var(--accent-rgb), 0.15);
+  border: 1px solid rgba(var(--accent-rgb), 0.34);
+  box-shadow: 0 4px 14px rgba(var(--accent-rgb), 0.14);
+  transition:
+    transform 0.28s cubic-bezier(0.22, 1.16, 0.36, 1),
+    height 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.18s ease;
+  will-change: transform, height;
+}
+.gc-nav-slider.ready {
+  opacity: 1;
+}
+#mainNav.gc-has-slider .nav-item.active {
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+}
+html[data-theme="editorial-print"] .gc-nav-slider {
+  border-radius: 2px;
+  background: #fbf8f1;
+  border: 1.5px solid rgba(23, 22, 20, 0.28);
+  border-left: 4px solid var(--accent);
+  box-shadow: 2px 2px 0 rgba(23, 22, 20, 0.08);
+}
+html[data-theme="tactile-hardware"] .gc-nav-slider {
+  border-radius: 5px;
+  background: #1b1d20;
+  border-color: #0e1012;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.35);
+}
+html[data-theme="retro-bios"] .gc-nav-slider {
+  border-radius: 2px;
+  background: rgba(78, 226, 166, 0.14);
+  border: 1px solid rgba(78, 226, 166, 0.52);
+  box-shadow: none;
+}
+html[data-theme="curator-archive"] .gc-nav-slider {
+  border-radius: 4px 8px 8px 4px;
+  background: rgba(216, 169, 98, 0.13);
+  border: none;
+  border-left: 2.5px solid var(--accent);
+  box-shadow: none;
+}
+html[data-theme="ambient-console"] .gc-nav-slider {
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.09);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: none;
+}
+
+/* Subtabs Sliding Underline Bar */
+#detailSubtabs {
+  position: relative;
+}
+.gc-subtab-slider {
+  position: absolute;
+  bottom: -1px;
+  left: 0;
+  height: 2.5px;
+  border-radius: 99px;
+  background: var(--accent);
+  box-shadow: 0 0 10px rgba(var(--accent-rgb), 0.45);
+  pointer-events: none;
+  opacity: 0;
+  transition:
+    transform 0.26s cubic-bezier(0.22, 1.18, 0.36, 1),
+    width 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.16s ease;
+  will-change: transform, width;
+}
+.gc-subtab-slider.ready {
+  opacity: 1;
+}
+html[data-theme="editorial-print"] .gc-subtab-slider,
+html[data-theme="retro-bios"] .gc-subtab-slider {
+  border-radius: 0;
+  box-shadow: none;
+}
+
+/* ----------------------------------------------------------------------------
+   4. Proximity Display-Case Border Spotlight + Hover Micro-Aura
+   ---------------------------------------------------------------------------- */
+.game-card,
+.kpi-card,
+.dash-bento-card {
+  --gc-spot-x: -999px;
+  --gc-spot-y: -999px;
+  --gc-spot-o: 0;
+}
+html.gc-kinetic-on .game-card,
+html.gc-kinetic-on .kpi-card,
+html.gc-kinetic-on .dash-bento-card {
+  position: relative;
+}
+html.gc-kinetic-on .game-card::before,
+html.gc-kinetic-on .kpi-card::before,
+html.gc-kinetic-on .dash-bento-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1.5px;
+  pointer-events: none;
+  z-index: 4;
+  opacity: var(--gc-spot-o, 0);
+  transition: opacity 0.24s ease;
+  background: radial-gradient(
+    220px circle at var(--gc-spot-x) var(--gc-spot-y),
+    rgba(var(--accent-rgb), 0.85) 0%,
+    rgba(var(--cyan-rgb, var(--accent-rgb)), 0.36) 38%,
+    transparent 74%
+  );
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+}
+html[data-theme="editorial-print"].gc-kinetic-on .game-card::before,
+html[data-theme="editorial-print"].gc-kinetic-on .kpi-card::before,
+html[data-theme="editorial-print"].gc-kinetic-on .dash-bento-card::before {
+  background: radial-gradient(
+    200px circle at var(--gc-spot-x) var(--gc-spot-y),
+    rgba(199, 59, 39, 0.72) 0%,
+    rgba(23, 22, 20, 0.28) 46%,
+    transparent 76%
+  );
+}
+html[data-theme="ambient-console"].gc-kinetic-on .game-card::before,
+html[data-theme="ambient-console"].gc-kinetic-on .kpi-card::before,
+html[data-theme="ambient-console"].gc-kinetic-on .dash-bento-card::before {
+  background: radial-gradient(
+    240px circle at var(--gc-spot-x) var(--gc-spot-y),
+    rgba(255, 255, 255, 0.72) 0%,
+    rgba(108, 180, 255, 0.34) 40%,
+    transparent 75%
+  );
+}
+
+/* Subtle tactile press squish on interactive cards & buttons */
+html.gc-kinetic-on .game-card:active {
+  transform: scale(0.986) !important;
+  transition-duration: 0.08s !important;
+}
+html.gc-kinetic-on .btn:not(:disabled):active {
+  transform: translateY(1px) scale(0.985);
+}
+
+/* ----------------------------------------------------------------------------
+   5. Tactile Pointer Ripple & Crisp 18ms Stagger Card Entrance
+   ---------------------------------------------------------------------------- */
+.gc-ripple-wave {
+  position: fixed;
+  pointer-events: none;
+  z-index: 9350;
+  width: 14px;
+  height: 14px;
+  margin-left: -7px;
+  margin-top: -7px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(var(--accent-rgb), 0.65);
+  background: radial-gradient(circle, rgba(var(--accent-rgb), 0.16) 0%, transparent 72%);
+  transform: scale(0.3);
+  opacity: 0.85;
+  animation: gcRippleOut 0.42s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  will-change: transform, opacity;
+}
+html[data-theme="editorial-print"] .gc-ripple-wave {
+  border-radius: 2px;
+}
+@keyframes gcRippleOut {
+  0%   { transform: scale(0.35); opacity: 0.82; }
+  100% { transform: scale(4.2);  opacity: 0; }
+}
+
+/* Crisp Stagger Entrance for Game Library Cards (max ~240ms total, never sluggish!) */
+html.gc-kinetic-on .game-card.gc-stagger-in {
+  animation: gcCardSnapIn 0.24s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  animation-delay: calc(var(--gc-stagger, 0) * 18ms);
+}
+.view.no-anim .game-card.gc-stagger-in {
+  animation: none !important;
+}
+@keyframes gcCardSnapIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+/* ----------------------------------------------------------------------------
+   6. 3D Physical Game Case / Cartridge Inspector Modal
+   ---------------------------------------------------------------------------- */
+.gc-case-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 2020;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  padding: 24px;
+  background:
+    radial-gradient(ellipse 68% 58% at 50% 44%, rgba(var(--gc-case-rgb, var(--accent-rgb)), 0.24) 0%, rgba(7, 9, 14, 0.94) 70%),
+    rgba(6, 8, 12, 0.95);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 0.22s ease, visibility 0.22s ease;
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+}
+.gc-case-backdrop.is-dragging {
+  cursor: grabbing;
+}
+.gc-case-backdrop.open {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+}
+.gc-case-stage {
+  perspective: 1300px;
+  width: min(440px, 88vw);
+  height: min(476px, 65vh);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  contain: layout style;
+}
+.gc-case-box {
+  --case-w: min(296px, 72vw);
+  --case-h: min(414px, 58vh);
+  --case-d: 26px;
+  --case-shell: #1e2330;
+  --case-accent: #6cb4ff;
+  --case-banner-bg: #111520;
+  --case-banner-fg: #f8fafc;
+  position: relative;
+  width: var(--case-w);
+  height: var(--case-h);
+  transform-style: preserve-3d;
+  will-change: transform;
+  pointer-events: auto;
+}
+/* Platform-authentic case proportions & shells */
+.gc-case-box.shell-switch {
+  --case-w: min(258px, 66vw);
+  --case-h: min(422px, 60vh);
+  --case-d: 20px;
+  --case-shell: rgba(218, 28, 38, 0.94);
+  --case-accent: #ff6b72;
+  --case-banner-bg: #e60012;
+  --case-banner-fg: #ffffff;
+}
+.gc-case-box.shell-ps5 {
+  --case-w: min(296px, 72vw);
+  --case-h: min(382px, 56vh);
+  --case-d: 24px;
+  --case-shell: rgba(14, 72, 178, 0.94);
+  --case-accent: #7cb8ff;
+  --case-banner-bg: #f6f8fc;
+  --case-banner-fg: #0b1938;
+}
+.gc-case-box.shell-ps4 {
+  --case-w: min(296px, 72vw);
+  --case-h: min(382px, 56vh);
+  --case-d: 24px;
+  --case-shell: rgba(14, 72, 178, 0.94);
+  --case-accent: #7cb8ff;
+  --case-banner-bg: #0f4fc4;
+  --case-banner-fg: #ffffff;
+}
+.gc-case-box.shell-xbox {
+  --case-w: min(296px, 72vw);
+  --case-h: min(382px, 56vh);
+  --case-d: 24px;
+  --case-shell: rgba(18, 128, 36, 0.94);
+  --case-accent: #4ade80;
+  --case-banner-bg: #107c10;
+  --case-banner-fg: #ffffff;
+}
+.gc-case-box.shell-retro {
+  --case-w: min(312px, 76vw);
+  --case-h: min(352px, 54vh);
+  --case-d: 28px;
+  --case-shell: #35383f;
+  --case-accent: #f2b749;
+  --case-banner-bg: #24272d;
+  --case-banner-fg: #f2b749;
+}
+.gc-case-box.shell-steelbook {
+  --case-w: min(296px, 72vw);
+  --case-h: min(404px, 58vh);
+  --case-d: 22px;
+  --case-shell: linear-gradient(180deg, #323742, #1c2028);
+  --case-accent: #e6be78;
+  --case-banner-bg: #151820;
+  --case-banner-fg: #e6be78;
+}
+
+.gc-case-face {
+  position: absolute;
+  inset: 0;
+  border-radius: 10px;
+  overflow: hidden;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  box-shadow: 0 28px 65px rgba(0, 0, 0, 0.65);
+}
+.gc-case-front {
+  transform: translateZ(calc(var(--case-d) / 2));
+  background: var(--case-shell);
+  border: 2px solid rgba(255, 255, 255, 0.16);
+  display: flex;
+  flex-direction: column;
+}
+.gc-case-top-strip {
+  height: 28px;
+  padding: 0 12px;
+  background: var(--case-banner-bg);
+  color: var(--case-banner-fg);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  font-family: "JetBrains Mono", Consolas, monospace;
+  flex-shrink: 0;
+}
+.gc-case-art {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  background: #0d1016;
+  overflow: hidden;
+}
+.gc-case-art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.gc-case-art-fallback {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  text-align: center;
+  font-size: 22px;
+  font-weight: 800;
+  color: #f1f5f9;
+  background: radial-gradient(circle at 30% 25%, rgba(var(--gc-case-rgb, 108, 180, 255), 0.45), #0f131b);
+}
+/* Plastic sleeve reflection + live mouse specular sheen */
+.gc-case-gloss {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(280px circle at var(--gx, 32%) var(--gy, 22%), rgba(255, 255, 255, 0.30), rgba(255, 255, 255, 0.04) 44%, transparent 72%),
+    linear-gradient(125deg, rgba(255, 255, 255, 0.16) 0%, transparent 32%, transparent 68%, rgba(255, 255, 255, 0.08) 100%);
+}
+/* Molded cartridge grip ridges for retro shell */
+.gc-case-box.shell-retro .gc-case-top-strip {
+  height: 36px;
+  background: repeating-linear-gradient(180deg, #2b2e35 0px, #2b2e35 3px, #1d1f24 3px, #1d1f24 6px);
+  border-bottom: 2px solid #16181c;
+}
+.gc-case-box.shell-retro .gc-case-art {
+  margin: 12px 14px 16px;
+  border-radius: 6px;
+  border: 2px solid rgba(0, 0, 0, 0.55);
+}
+
+/* Spine (Left Side: front-facing outward normal -X, flush between back & front covers!) */
+.gc-case-spine {
+  position: absolute;
+  top: 6px;
+  left: 0;
+  width: var(--case-d);
+  height: calc(100% - 12px);
+  background: var(--case-shell);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  transform-origin: left center;
+  transform: translateZ(calc(var(--case-d) / -2)) rotateY(-90deg);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: 3px;
+}
+.gc-case-spine-title {
+  writing-mode: vertical-rl;
+  text-orientation: mixed;
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: #ffffff;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
+  max-height: 82%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Right Side Edge */
+.gc-case-right {
+  position: absolute;
+  top: 6px;
+  right: 0;
+  width: var(--case-d);
+  height: calc(100% - 12px);
+  background: linear-gradient(90deg, rgba(0, 0, 0, 0.45), rgba(255, 255, 255, 0.12), rgba(0, 0, 0, 0.4));
+  transform-origin: right center;
+  transform: translateZ(calc(var(--case-d) / -2)) rotateY(90deg);
+  border-radius: 3px;
+}
+/* Top & Bottom Case Edges (solid 6-sided 3D object when tilting vertically!) */
+.gc-case-top,
+.gc-case-bottom {
+  position: absolute;
+  left: 6px;
+  width: calc(100% - 12px);
+  height: var(--case-d);
+  background: var(--case-shell);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 3px;
+}
+.gc-case-top {
+  top: 0;
+  transform-origin: top center;
+  transform: translateZ(calc(var(--case-d) / -2)) rotateX(90deg);
+}
+.gc-case-bottom {
+  bottom: 0;
+  transform-origin: bottom center;
+  transform: translateZ(calc(var(--case-d) / -2)) rotateX(-90deg);
+}
+
+/* Back Cover: Personal Collector Edition Card */
+.gc-case-back {
+  transform: rotateY(180deg) translateZ(calc(var(--case-d) / 2));
+  background: linear-gradient(165deg, #161922 0%, #0e1016 100%);
+  border: 2px solid rgba(255, 255, 255, 0.16);
+  color: #eef2f8;
+  padding: 18px 18px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+.gc-case-back-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+  padding-bottom: 10px;
+}
+.gc-case-back-title {
+  font-size: 15px;
+  font-weight: 800;
+  line-height: 1.3;
+  color: #ffffff;
+}
+.gc-case-back-sub {
+  font-size: 11px;
+  color: #9aa4b4;
+  margin-top: 2px;
+}
+.gc-case-stamp {
+  flex-shrink: 0;
+  padding: 4px 8px;
+  border: 2px solid var(--case-accent);
+  color: var(--case-accent);
+  border-radius: 3px;
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  font-family: "JetBrains Mono", Consolas, monospace;
+  transform: rotate(-6deg);
+}
+.gc-case-stats {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+}
+.gc-case-stat {
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 6px;
+  padding: 8px 10px;
+}
+.gc-case-stat-k {
+  font-size: 10px;
+  color: #8c96a8;
+  margin-bottom: 2px;
+}
+.gc-case-stat-v {
+  font-size: 15px;
+  font-weight: 800;
+  color: #ffffff;
+  font-variant-numeric: tabular-nums;
+}
+.gc-case-back-desc {
+  flex: 0 0 auto;
+  overflow: hidden;
+  font-size: 11.5px;
+  line-height: 1.58;
+  max-height: calc(1.58em * 4);
+  color: #c7d0df;
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  text-overflow: ellipsis;
+}
+.gc-case-barcode {
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px dashed rgba(255, 255, 255, 0.14);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10px;
+  font-family: "JetBrains Mono", Consolas, monospace;
+  color: #7b8598;
+}
+.gc-case-bars {
+  height: 16px;
+  width: 78px;
+  opacity: 0.65;
+  background: repeating-linear-gradient(90deg, #fff 0 2px, transparent 2px 4px, #fff 4px 5px, transparent 5px 8px, #fff 8px 11px, transparent 11px 13px);
+}
+.gc-case-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+#gcCaseModal .gc-case-controls .btn {
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  color: #f4f7fb;
+  box-shadow: none;
+}
+#gcCaseModal .gc-case-controls .btn:hover {
+  background: rgba(255, 255, 255, 0.22);
+  border-color: rgba(255, 255, 255, 0.46);
+  color: #ffffff;
+}
+.gc-case-hint {
+  font-size: 12px;
+  color: rgba(226, 232, 240, 0.68);
+}
+
+/* ----------------------------------------------------------------------------
+   7. Live Recording Flow Bar, Archive Seal Stamp & Subtle Time-of-Day Aura
+   ---------------------------------------------------------------------------- */
+.live-bar.recording {
+  position: relative;
+  overflow: hidden;
+}
+.live-bar.recording::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: -40%;
+  width: 40%;
+  height: 2.5px;
+  background: linear-gradient(90deg, transparent, var(--accent), var(--cyan, var(--accent)), transparent);
+  animation: gcLiveFlow 2.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  pointer-events: none;
+}
+html.gc-window-idle .live-bar.recording::before {
+  animation-play-state: paused;
+}
+@keyframes gcLiveFlow {
+  0%   { transform: translateX(0); }
+  100% { transform: translateX(350%); }
+}
+
+/* Archive Completion Stamp Toast (Non-blocking ritual seal) */
+.gc-archive-stamp {
+  position: fixed;
+  right: 26px;
+  bottom: 84px;
+  z-index: 9550;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  border-radius: 8px;
+  background: var(--bg-elev, #14171f);
+  border: 1.5px solid var(--accent);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.36);
+  color: var(--text);
+  animation: gcStampDrop 0.42s cubic-bezier(0.22, 1.24, 0.36, 1) forwards;
+}
+.gc-archive-stamp.out {
+  animation: gcStampFade 0.28s ease forwards;
+}
+.gc-archive-seal {
+  padding: 3px 7px;
+  border: 2px solid var(--accent);
+  border-radius: 3px;
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  font-family: "JetBrains Mono", Consolas, monospace;
+  transform: rotate(-5deg);
+}
+@keyframes gcStampDrop {
+  0%   { opacity: 0; transform: scale(1.26) translateY(8px); }
+  65%  { opacity: 1; transform: scale(0.97) translateY(0); }
+  100% { opacity: 1; transform: scale(1) translateY(0); }
+}
+@keyframes gcStampFade {
+  to { opacity: 0; transform: translateY(-6px) scale(0.96); }
+}
+
+/* Ultra-subtle Time-of-Day Living Atmosphere Overlay (iiRose spirit, zero legibility loss) */
+.gc-tod-aura {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+  opacity: 0;
+  transition: opacity 0.8s ease;
+}
+html.gc-tod-on[data-tod="morning"] .gc-tod-aura {
+  opacity: var(--gc-tod-op, 1);
+  background: radial-gradient(ellipse 64% 42% at 88% 0%, rgba(125, 200, 255, 0.085) 0%, transparent 72%);
+}
+html.gc-tod-on[data-tod="dusk"] .gc-tod-aura {
+  opacity: var(--gc-tod-op, 1);
+  background: radial-gradient(ellipse 68% 46% at 86% 0%, rgba(251, 158, 88, 0.105) 0%, transparent 74%);
+}
+html.gc-tod-on[data-tod="night"] .gc-tod-aura {
+  opacity: var(--gc-tod-op, 1);
+  background: radial-gradient(ellipse 64% 44% at 84% 0%, rgba(120, 145, 255, 0.075) 0%, transparent 72%);
+}
+html[data-theme="editorial-print"] .gc-tod-aura,
+html[data-theme="tactile-hardware"] .gc-tod-aura {
+  --gc-tod-op: 0.55;
+}
+
+/* ----------------------------------------------------------------------------
+   8. Snow Window Audio-Reactive Speech Waveform Ribbon (osu! Minimalism)
+   ---------------------------------------------------------------------------- */
+.s3d-speech-eq {
+  display: inline-flex;
+  align-items: center;
+  gap: 2.5px;
+  height: 14px;
+  margin-left: 6px;
+  opacity: 0;
+  transition: opacity 0.22s ease;
+  pointer-events: none;
+}
+.s3d-speech-eq.active {
+  opacity: 0.92;
+}
+.s3d-speech-eq i {
+  display: block;
+  width: 2.5px;
+  height: 3px;
+  border-radius: 99px;
+  background: var(--accent, #8cc8ff);
+  transform-origin: center;
+  transition: height 0.06s linear;
+}
+
+/* Respect OS Reduced Motion preference cleanly */
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation-duration: 0.01ms !important;
+  }
+  .gc-nav-slider,
+  .gc-subtab-slider,
+  .gc-hero-cinema-img,
+  .gc-case-box {
+    transition-duration: 0.01ms !important;
+  }
+  .live-bar.recording::before,
+  .gc-ripple-wave,
+  .game-card.gc-stagger-in {
+    animation: none !important;
+  }
+}

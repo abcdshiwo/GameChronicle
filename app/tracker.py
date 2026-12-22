@@ -73,8 +73,58 @@ _CRASH_HELPER_EXES = {
     "unitycrashhandler32.exe",
     "bssndrpt.exe",
     "bssndrpt64.exe",
+    "bugsplathd.exe",
+    "bugsplathd64.exe",
     "werfault.exe",
 }
+
+_NON_GAME_FALLBACK_EXES = {
+    "chrome.exe",
+    "msedge.exe",
+    "firefox.exe",
+    "brave.exe",
+    "opera.exe",
+    "vivaldi.exe",
+    "explorer.exe",
+    "code.exe",
+    "antigravity ide.exe",
+    "cursor.exe",
+    "devenv.exe",
+    "pycharm64.exe",
+    "steam.exe",
+    "steamwebhelper.exe",
+    "epicgameslauncher.exe",
+    "galaxyclient.exe",
+    "eadesktop.exe",
+    "upc.exe",
+    "battle.net.exe",
+    "wegame.exe",
+    "riotclientux.exe",
+    "discord.exe",
+    "wechat.exe",
+    "weixin.exe",
+    "qq.exe",
+    "telegram.exe",
+    "obs64.exe",
+    "obs32.exe",
+    "python.exe",
+    "pythonw.exe",
+    "cmd.exe",
+    "powershell.exe",
+    "pwsh.exe",
+    "windowsterminal.exe",
+    "notepad.exe",
+    "notepad++.exe",
+    "taskmgr.exe",
+    "applicationframehost.exe",
+}
+
+_PURE_CONSOLE_PLATFORMS = frozenset({"Switch / NS2", "PlayStation", "掌机实机"})
+
+
+def _canon_title_for_track(s: str) -> str:
+    cleaned = (s or "").replace("™", "").replace("®", "").replace("©", "")
+    return re.sub(r"[^a-z0-9\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]+", "", cleaned.lower())
 
 _EMU_TELEMETRY_RE = re.compile(
     r"(?:\bfps\s*[:=]|\bvps\s*[:=]|\bee\s*[:=]|\bgs\s*[:=]|\bspeed\s*[:=]|\bjit(?:64|arm)\b|"
@@ -262,6 +312,7 @@ class GameTracker:
         self._hotkey_tid: int = 0
         self._hotkey_registered: str = ""
         self._on_session_ended = on_session_ended
+        self._dir_exe_cache: dict[str, tuple[float, set[str]]] = {}
 
         # Active session runtime state
         self._active_game: dict[str, Any] | None = None
@@ -1154,6 +1205,74 @@ class GameTracker:
                             return g, ed_id, "", ""
         return None, None, "", ""
 
+    def _get_install_dir_exes(self, install_dir: str) -> set[str]:
+        """Pure filesystem exe discovery for games whose process_names is empty (cached 10min, zero OS process touch)."""
+        key = os.path.normpath(str(install_dir or "").strip()).lower()
+        if not key:
+            return set()
+        now_m = time.monotonic()
+        cached = self._dir_exe_cache.get(key)
+        if cached and (now_m - cached[0]) < 600.0:
+            return cached[1]
+        found: set[str] = set()
+        try:
+            p = Path(install_dir)
+            if p.is_dir():
+                from app import steam_import
+                found = {e.lower() for e in steam_import._find_candidate_exes(p) if e}
+        except Exception:
+            found = set()
+        self._dir_exe_cache[key] = (now_m, found)
+        return found
+
+    def _match_empty_rule_pc_game(
+        self,
+        game: dict[str, Any],
+        w: dict[str, Any],
+        allow_heal: bool = False,
+    ) -> tuple[bool, dict[str, Any]]:
+        """Anti-cheat-safe fallback for PC games with empty process_names/window_keywords:
+        1) Pure filesystem match against game.install_dir executables (auto-heals process_names once matched);
+        2) Strict exact canonical window-title match on genuine main game windows (>=640x360, non-browser/IDE/launcher).
+        """
+        if (game.get("process_names") or []) or (game.get("window_keywords") or []):
+            return False, game
+        exe_raw = str(w.get("exe_name") or "").strip()
+        exe_l = exe_raw.lower()
+        if not exe_l or exe_l in _NON_GAME_FALLBACK_EXES or exe_l in _CRASH_HELPER_EXES:
+            return False, game
+        if config.match_known_emulator_exe(exe_l) is not None:
+            return False, game
+
+        inst_dir = str(game.get("install_dir") or "").strip()
+        if inst_dir:
+            dir_exes = self._get_install_dir_exes(inst_dir)
+            if exe_l in dir_exes:
+                if allow_heal:
+                    try:
+                        db.update_game(int(game["id"]), {"process_names": [exe_raw]})
+                        game = {**game, "process_names": [exe_raw]}
+                    except Exception:
+                        pass
+                return True, game
+
+        # Skip pure console entries (Switch / PS / handhelds) without local PC install_dir
+        if str(game.get("platform") or "") in _PURE_CONSOLE_PLATFORMS and not inst_dir:
+            return False, game
+
+        width = int(w.get("width") or 0)
+        height = int(w.get("height") or 0)
+        if width < 640 or height < 360:
+            return False, game
+        w_canon = _canon_title_for_track(str(w.get("title") or ""))
+        if len(w_canon) < 6:
+            return False, game
+        for cand_name in (game.get("name"), game.get("en_name")):
+            g_canon = _canon_title_for_track(str(cand_name or ""))
+            if len(g_canon) >= 6 and w_canon == g_canon:
+                return True, game
+        return False, game
+
     def _find_running_game_window(
         self,
         games: list[dict[str, Any]],
@@ -1205,6 +1324,15 @@ class GameTracker:
                         blocked_reason = f"检测到《{g['name']}》弹出报错/提示窗口（{err_dlg}），暂不记录历程"
                         break
                     return g, hwnd, is_fg, None, None, "", "", ""
+            # Fallback for installed PC games whose process_names/window_keywords weren't populated (e.g. CryEngine nested Bin/)
+            for g in games:
+                ok_fb, g_healed = self._match_empty_rule_pc_game(g, w, allow_heal=True)
+                if ok_fb:
+                    err_dlg = _find_pid_error_dialog(pid, windows) if pid else ""
+                    if err_dlg:
+                        blocked_reason = f"检测到《{g_healed['name']}》弹出报错/提示窗口（{err_dlg}），暂不记录历程"
+                        break
+                    return g_healed, hwnd, is_fg, None, None, "", "", ""
         return None, 0, False, None, unmatched_emu, blocked_reason, "", ""
 
     def _is_game_process_alive(self, game: dict[str, Any], windows: list[dict[str, Any]]) -> tuple[bool, int, bool]:
@@ -1221,6 +1349,10 @@ class GameTracker:
                 continue
             if _match_window_to_game(game, w["exe_name"], w["title"]) and _is_valid_main_game_window(w):
                 return True, int(w["hwnd"]), bool(w.get("is_foreground"))
+            if _is_valid_main_game_window(w):
+                ok_fb, _ = self._match_empty_rule_pc_game(game, w, allow_heal=False)
+                if ok_fb:
+                    return True, int(w["hwnd"]), bool(w.get("is_foreground"))
         procs = [p.lower() for p in game.get("process_names") or [] if p]
         kws = [k.lower() for k in game.get("window_keywords") or [] if k]
         procs_set = set(procs)

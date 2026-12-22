@@ -65,6 +65,10 @@ _CACHE_FLUSH_INTERVAL_SEC = 3.0
 _GAMETDB_SWITCH_INDEX: tuple[float, list[tuple[str, str, str]]] | None = None  # (mtime, [(code, title, norm_title)])
 _GAMETDB_UNREACHABLE_UNTIL = 0.0
 _GAMETDB_UNREACHABLE_PROXY = ""
+_STEAM_STORE_LOCK = threading.Lock()
+_STEAM_STORE_UNREACHABLE_UNTIL = 0.0
+_STEAM_STORE_UNREACHABLE_PROXY: str | None = None
+_STEAM_STORE_FAIL_STREAK = 0
 
 # All platform/sub_platform spellings that should route to the Nintendo Switch / Switch 2 physical boxart pipeline
 _SWITCH_PLATFORM_TOKENS_LOWER: set[str] = {
@@ -1267,16 +1271,30 @@ def _search_steam(
 
     if not query:
         return out
+    global _STEAM_STORE_UNREACHABLE_UNTIL, _STEAM_STORE_UNREACHABLE_PROXY, _STEAM_STORE_FAIL_STREAK
+    cur_proxy = _normalize_proxy_url(db.get_all_settings().get("ai_proxy"))
+    with _STEAM_STORE_LOCK:
+        if cur_proxy != _STEAM_STORE_UNREACHABLE_PROXY:
+            _STEAM_STORE_UNREACHABLE_UNTIL = 0.0
+            _STEAM_STORE_FAIL_STREAK = 0
+            _STEAM_STORE_UNREACHABLE_PROXY = cur_proxy
+        elif time.time() < _STEAM_STORE_UNREACHABLE_UNTIL:
+            return out
     try:
-        q_is_ascii = bool(re.match(r"^[\x00-\x7F]+$", query))
+        search_term = _sanitize_boxart_search_query(query) or query
+        q_is_ascii = bool(re.match(r"^[\x00-\x7F]+$", search_term))
         # Query English Steam catalog for ASCII titles so _match_score compares English-to-English accurately
         # (never blindly accept an unrelated Chinese-named Steam item[0]!)
         lang = "english" if q_is_ascii else "schinese"
         r = client.get(
             "https://store.steampowered.com/api/storesearch/",
-            params={"term": query, "l": lang, "cc": "US"},
-            timeout=6.5,
+            params={"term": search_term, "l": lang, "cc": "US"},
+            timeout=httpx.Timeout(connect=3.0, read=4.5, write=3.0, pool=3.0),
         )
+        with _STEAM_STORE_LOCK:
+            _STEAM_STORE_FAIL_STREAK = 0
+            _STEAM_STORE_UNREACHABLE_UNTIL = 0.0
+            _STEAM_STORE_UNREACHABLE_PROXY = cur_proxy
         if r.status_code != 200:
             return out
         items = (r.json() or {}).get("items") or []
@@ -1320,6 +1338,17 @@ def _search_steam(
                             "is_landscape": True,
                         }
                     )
+    except (httpx.TransportError, httpx.TimeoutException):
+        # Fast-fail for 3 minutes after 2 consecutive transport/timeout failures on store.steampowered.com
+        with _STEAM_STORE_LOCK:
+            if cur_proxy == _STEAM_STORE_UNREACHABLE_PROXY:
+                _STEAM_STORE_FAIL_STREAK += 1
+                if _STEAM_STORE_FAIL_STREAK >= 2:
+                    _STEAM_STORE_UNREACHABLE_UNTIL = time.time() + 180.0
+            else:
+                _STEAM_STORE_UNREACHABLE_PROXY = cur_proxy
+                _STEAM_STORE_FAIL_STREAK = 1
+                _STEAM_STORE_UNREACHABLE_UNTIL = 0.0
     except Exception:
         pass
     return out
@@ -1525,12 +1554,16 @@ def _save_launchbox_cache(cache: dict[str, Any], force: bool = False) -> None:
 
 
 def _sanitize_boxart_search_query(q: str) -> str:
-    """Clean punctuation that search engines treat as negation/operators (e.g. '-Final Remix', en-dashes, tildes)."""
+    """Clean punctuation that search engines treat as negation/operators (e.g. ' - ', '-Final', en-dashes, corrupted '?')."""
     s = _normalize_fullwidth(q or "")
+    s = s.replace("\ufffd", " ")
     s = re.sub(r"[–—~〜]+", " ", s)
-    # Turn glued leading hyphen like "-Final" into " Final" so it is never treated as a Lucene NOT operator
+    # Replace spaced subtitle hyphen ('Jedi - Fallen Order') and glued leading hyphen ('-Final') while keeping 'Half-Life'
+    s = re.sub(r"\s+-\s+", " ", s)
     s = re.sub(r"(?:^|\s)-+(?=[A-Za-z0-9])", " ", s)
-    s = re.sub(r"\s+", " ", s).strip(" -_:;+")
+    # Strip ANSI-corrupted trademark '?' (e.g. 'Fallen Order?', 'Battlefield? 1') & trailing question/exclamation noise
+    s = re.sub(r"(?<=[A-Za-z0-9])\?(?=\s|$)", "", s)
+    s = re.sub(r"\s+", " ", s).strip(" -_:;+?!")
     return s
 
 
@@ -3628,11 +3661,75 @@ def search_online_covers(
                 if batch_mode and steam_portrait_hit:
                     return results[:limit]
 
-            if not steam_portrait_hit:
+            if not batch_mode:
+                # Manual Cover Picker: run Steam + LaunchBox + TheGamesDB + GOG + Bangumi CONCURRENTLY (~1-3s instead of 15s+!)
+                steam_try = list(dict.fromkeys(latin_pc_qs[:2] + ([primary_q] if (has_cjk or not latin_pc_qs) else [])))
+                gog_try = latin_pc_qs[0] if latin_pc_qs else primary_q
+
+                def _run_pc_steam() -> list[dict[str, Any]]:
+                    if steam_appid:
+                        return []
+                    out_s: list[dict[str, Any]] = []
+                    with _build_client(timeout=6.0) as c_s:
+                        for sq in steam_try[:3]:
+                            out_s.extend(_search_steam(c_s, sq, strict=False))
+                            if any(x.get("is_portrait") and x["score"] >= 0.86 for x in out_s):
+                                break
+                    return out_s
+
+                def _run_pc_gog() -> list[dict[str, Any]]:
+                    with _build_client(timeout=6.0) as c_g:
+                        return _search_gog(c_g, gog_try)
+
+                def _run_pc_lb() -> list[dict[str, Any]]:
+                    with _build_client(timeout=8.0) as c_lb:
+                        return _search_launchbox_boxart(c_lb, pc_queries, platform_key="Windows", limit=4, batch_mode=False, external_id=external_id)
+
+                def _run_pc_tg() -> list[dict[str, Any]]:
+                    with _build_client(timeout=8.0) as c_tg:
+                        return _search_thegamesdb_boxart(c_tg, pc_queries, platform_key="Windows", limit=4, external_id=external_id)
+
+                def _run_pc_bgm() -> list[dict[str, Any]]:
+                    with _build_client(timeout=6.5) as c_b:
+                        return _search_bangumi(c_b, primary_q, platform_key=eff_plat, batch_mode=False, extra_queries=caller_aliases + variants[1:] + cached_aliases)
+
+                bgm_pc: list[dict[str, Any]] = []
+                with ThreadPoolExecutor(max_workers=5, thread_name_prefix="gc-pc-cov") as ex:
+                    f_st = ex.submit(_run_pc_steam)
+                    f_gog = ex.submit(_run_pc_gog)
+                    f_lb = ex.submit(_run_pc_lb)
+                    f_tg = ex.submit(_run_pc_tg)
+                    f_bgm = ex.submit(_run_pc_bgm)
+                    for fut, is_b in ((f_st, False), (f_gog, False), (f_lb, False), (f_tg, False), (f_bgm, True)):
+                        try:
+                            hits_p = fut.result() or []
+                        except Exception:
+                            hits_p = []
+                        if is_b:
+                            bgm_pc = hits_p
+                        results.extend(hits_p)
+
+                if has_cjk and not _has_strong_portrait(results, 0.85):
+                    br_pc: list[str] = []
+                    seen_pc = {x.lower() for x in pc_queries}
+                    for b in bgm_pc:
+                        if b.get("platform_matched") and float(b.get("raw_score") or b.get("score") or 0) >= 0.68:
+                            ot = str(b.get("orig_title") or "").strip()
+                            if ot and re.search(r"[A-Za-z]{2,}", ot) and ot.lower() not in seen_pc:
+                                seen_pc.add(ot.lower())
+                                br_pc.append(ot)
+                    if br_pc:
+                        if not steam_appid:
+                            for sq in br_pc[:2]:
+                                results.extend(_search_steam(client, sq, strict=True, allow_landscape=False))
+                        results.extend(_search_launchbox_boxart(client, br_pc[:2], platform_key="Windows", limit=2, batch_mode=False, external_id=external_id))
+                        results.extend(_search_thegamesdb_boxart(client, br_pc[:2], platform_key="Windows", limit=2, external_id=external_id))
+
+            elif not steam_portrait_hit:
                 # 1. Try Steam storesearch & GOG vertical FIRST using English/Latin aliases before CJK splits
                 #    (so "霍格沃茨之遗" with en_name="Hogwarts Legacy" or "崩坏：星穹铁道" -> "Honkai: Star Rail" hits immediately!)
                 if not steam_appid:
-                    steam_try = list(dict.fromkeys(latin_pc_qs[:2] + ([primary_q] if has_cjk else [])))
+                    steam_try = list(dict.fromkeys(latin_pc_qs[:2] + ([primary_q] if (has_cjk or not latin_pc_qs) else [])))
                     for sq in steam_try[:3]:
                         results.extend(_search_steam(client, sq, strict=batch_mode))
                         if batch_mode and any(x.get("is_portrait") and x["score"] >= 0.88 for x in results):
